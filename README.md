@@ -1,0 +1,411 @@
+# zig-solana-sdk-spike
+
+**Phase-A feasibility spike for a production-grade Zig SDK for writing Solana on-chain
+programs (compiled to sBPF).**
+
+**Status: exploratory / testnet-grade / NOT production.** This repo is a spike, not a
+shipping SDK. It answers one narrow question — *"can we compile a Zig program to a
+Solana-loadable sBPF `.so` today, and is the community toolchain healthy enough to build
+on?"* — and the answer is **yes**. Everything past that (safety layer, IDL generation,
+conformance CI, audits) is roadmap, not code, and is called out honestly below.
+
+If you only read one file, read [`PHASE-A-FINDINGS.md`](./PHASE-A-FINDINGS.md) — it is the
+authoritative spike writeup this README summarizes and links out from.
+
+---
+
+## Table of contents
+
+- [1. What this is](#1-what-this-is)
+- [2. Phase-A result: Zig → sBPF is proven](#2-phase-a-result-zig--sbpf-is-proven)
+- [3. The full Zig stack: dual-oracle conformance](#3-the-full-zig-stack-dual-oracle-conformance)
+- [4. Quickstart: reproduce the spike](#4-quickstart-reproduce-the-spike)
+- [5. Repo layout](#5-repo-layout)
+- [6. Roadmap to a production SDK](#6-roadmap-to-a-production-sdk)
+- [7. Honest positioning](#7-honest-positioning)
+- [8. Attribution and license](#8-attribution-and-license)
+
+---
+
+## 1. What this is
+
+Solana on-chain programs run in **sBPF** (Solana's fork of eBPF — a distinct machine type,
+`e_machine = 263 / EM_SBF`, not to be confused with generic `EM_BPF = 247`). Today,
+programs are written almost exclusively in Rust (`solana-program`, Anchor) or C. Zig is
+attractive as a systems language for this niche — no hidden allocations, first-class
+comptime metaprogramming, small/no runtime — but as of this spike there is no
+production-grade, first-party way to write a Solana program in Zig.
+
+This repo is **Phase A** of a multi-phase exploration: prove the toolchain works, assess
+its health, and decide the build-vs-vendor question, before investing in a real SDK. It is
+part of a broader "full Zig stack" ambition (see [§3](#3-the-full-zig-stack-dual-oracle-conformance)):
+
+| Layer | Repo | Role | Status |
+|---|---|---|---|
+| Validator | Vexor (private, testnet) | Runs a Zig sBPF VM live, votes on Solana testnet | Live, iterating |
+| **sBPF VM (standalone)** | [`zbpf`](https://github.com/DavidB-77/zbpf) | Byte/CU-exact sBPF VM extracted from Vexor's validator, embeddable stand-alone (no Bank/AccountsDb/consensus) | Public, M1 (load+verify+execute one instruction; KAT'd against **this repo's** `hello_zig.so`) |
+| Program-test harness | `vexor-program-test` | In-tree module of the Vexor validator monorepo; drives a `.so` + account snapshots through Vexor's VM and reports `r0`/logs/CU, headless | In-tree, M1, not yet a standalone public repo |
+| **This repo — Zig program SDK** | `zig-solana-sdk-spike` | Write Solana programs in Zig, compiled to sBPF | **Phase A only**: toolchain proven, SDK vendored for evaluation, no original SDK code written yet |
+
+Phase A deliberately does the smallest possible thing: clone the community SDK, compile one
+"hello world" program, and validate the output ELF byte-by-byte. It does **not** deploy
+anything, does not modify the community SDK, and does not touch the Vexor validator, zbpf,
+or vexor-program-test trees (this spike ran fully core-pinned to cores 28-31 to stay off the
+live validator's cores, per the box's operating discipline).
+
+---
+
+## 2. Phase-A result: Zig → sBPF is proven
+
+**Verdict: YES — a hello-world Zig program compiles to a valid, well-formed Solana sBPF
+shared object using the community `solana-zig` toolchain.**
+
+### The toolchain, in one paragraph
+
+Vanilla Zig cannot target Solana. There are two moving pieces, both maintained by
+`joncinque`:
+
+1. **[`solana-zig-bootstrap`](https://github.com/joncinque/solana-zig-bootstrap)** — a
+   patched **Zig + LLVM** compiler that adds a Solana-specific `sbf` CPU architecture and
+   `solana` OS tag (target triple `sbf-solana`), i.e. the actual thing that emits sBPF
+   machine code. This is the hard part — nobody should rebuild it (see [§7](#7-honest-positioning)).
+2. **[`solana-program-sdk-zig`](https://github.com/joncinque/solana-program-sdk-zig)** —
+   the Zig source SDK (entrypoint, account model, allocator, CPI, PDA, logging, sysvars)
+   that a program actually imports, vendored into this repo at
+   [`solana-program-sdk-zig/`](./solana-program-sdk-zig).
+
+Vanilla Zig 0.15.2 was confirmed on this box to reject the target outright:
+
+```
+$ /home/davidb/zig-0.15.2/zig build-lib -target sbf-solana ...
+error: unknown architecture: 'sbf'
+```
+
+The patched compiler (downloaded via `install-solana-zig.sh`, release `solana-v1.53.0`,
+itself Zig 0.16.0) is mandatory — there is no cheap vanilla-Zig path to a loadable Solana
+object today.
+
+### What got built: `hello/`
+
+[`hello/`](./hello) is a minimal Solana program:
+
+```zig
+// hello/src/main.zig
+const solana = @import("solana_program_sdk");
+
+export fn entrypoint(_: [*]u8) callconv(.c) u64 {
+    solana.log.log("Hello world from Zig!");
+    return 0;
+}
+```
+
+built via a `build.zig` that resolves the SDK's `sbf_target` query, declares a dynamic
+library artifact, and calls the SDK's `buildProgram()` helper to apply Solana's linker
+script and PIE/strip/stack-size settings. The build produces
+[`hello/zig-out/lib/hello_zig.so`](./hello/zig-out/lib/hello_zig.so) — **1376 bytes**.
+
+### ELF validation (re-verified against the artifact in this repo)
+
+```
+$ nice -n 19 taskset -c 28-31 readelf -h hello/zig-out/lib/hello_zig.so | grep Machine
+  Machine:                           <unknown>: 0x107
+```
+
+`0x107 = 263 = EM_SBF` — `readelf` doesn't know Solana's private machine constant by name,
+but the numeric value is exactly right; this is what distinguishes a Solana sBPF object from
+a generic `EM_BPF` (247) one.
+
+| Property | Observed value | Meaning |
+|---|---|---|
+| `e_machine` | `0x107` = 263 = `EM_SBF` | Solana sBPF machine type, confirmed |
+| `e_type` | `DYN` (shared object) | correct — Solana programs are PIE shared objects |
+| Entry point | `0x120` | start of `.text` |
+| `entrypoint` symbol | `GLOBAL FUNC`, 48 bytes, in `.text`, `Ndx=1` | required export present |
+| `sol_log_` symbol | `GLOBAL`, `UND` (undefined) | syscall shim — resolved by the VM's syscall table at load time, not linked at build time |
+| `.rel.dyn` | 2 entries, incl. relocation against `sol_log_` (`R_BPF_64_64`-class) | sBPF dynamic relocations present and correctly typed |
+| Sections | `.text` `.rodata` `.dynamic` `.dynsym` `.dynstr` `.rel.dyn` `.comment` `.shstrtab` | matches the SDK's custom `bpf.ld` linker script layout |
+| `e_flags` | `0x0` | sBPF v0/generic (default `-mcpu=baseline`; `v1`/`v2`/`v3` are selectable and were not exercised here) |
+
+This is a well-formed, Solana-loadable program object. **It was not deployed anywhere** —
+Phase A stopped at "the compiler produces a correct object," deliberately short of any
+network or even local-validator interaction.
+
+### The recipe (fully reproducible)
+
+```bash
+# 1. Clone the SDK + install the patched compiler (core-pinned to stay off hot cores)
+cd /home/davidb/zig-solana-sdk-spike
+git clone https://github.com/joncinque/solana-program-sdk-zig
+cd solana-program-sdk-zig
+nice -n 19 taskset -c 28-31 ./install-solana-zig.sh    # downloads solana-v1.53.0 -> ./solana-zig/ (Zig 0.16.0)
+
+# 2. hello/ already exists in this repo:
+#    src/main.zig   — entrypoint calling solana.log.log()
+#    build.zig       — resolveTargetQuery(solana.sbf_target), addLibrary(.dynamic),
+#                       solana.buildProgram(...), installArtifact(...)
+#    build.zig.zon   — path dependency on ../solana-program-sdk-zig
+
+# 3. Build
+cd /home/davidb/zig-solana-sdk-spike/hello
+nice -n 19 taskset -c 28-31 ../solana-program-sdk-zig/solana-zig/zig build --summary all
+#  -> zig-out/lib/hello_zig.so
+```
+
+The underlying `zig build-lib` invocation the build system issues:
+
+```
+zig build-lib -fentry=entrypoint --stack 4096 -fstrip -fPIC -OReleaseFast \
+  -target sbf-solana -mcpu baseline -z notext --script <bpf.ld> \
+  -Mroot=src/main.zig -Msolana_program_sdk=.../src/root.zig -Mbase58=... -dynamic
+```
+
+### The one real gotcha found
+
+`solana.print("...", .{})` — the SDK's formatted-print helper — **fails to build**. Zig's
+`std.fmt` generic formatter pulls in `compiler_rt`'s big-integer division routines
+(`__udivei4` / `__umodei4`, roughly a 16 KB stack frame) which blows through sBPF's
+**4096-byte** stack limit, producing a hard compile error. Workaround used in `hello/`:
+`solana.log.log("literal string")` — the plain, non-formatted logging path — works fine.
+Formatted on-chain logging needs deliberate handling (bounded integer formatting, or
+avoiding the generic `std.fmt` path entirely) — flagged as an SDK ergonomics/robustness gap
+in [§6](#6-roadmap-to-a-production-sdk).
+
+### Toolchain health assessment
+
+- SDK (`solana-program-sdk-zig`) last commit **2026-07-04** ("Bump to Zig 0.16"); steady
+  release cadence through tag **v0.18.0**.
+- The maintainer rebases onto new upstream Zig releases within weeks of each Zig release
+  (`v0.16.3`→Zig 0.14.0, `v0.17.x`→Zig 0.15.0, `v0.18.0`→Zig 0.16.0).
+- Compiler release used here, `solana-v1.53.0`, matches this box's `cargo-build-sbf`
+  platform-tools version (**v1.53**) and ships Zig 0.16.0 — one minor version ahead of the
+  box's vanilla Zig 0.15.2, which does not block anything since the patched compiler is
+  self-contained.
+- Sibling packages exist under the same maintainer namespace: base58, bincode, borsh, SPL,
+  mpl-token-metadata — plus a fuller example repo, `solana-helloworld-zig`.
+- Solana CLI tooling was present on the build box (`solana 4.0.0-beta.7 (Agave)`,
+  `solana-test-validator`, `agave-ledger-tool`, `cargo-build-sbf 4.0.0`) but **not used** —
+  reserved for a future Phase-A.2 local-deploy/conformance pass.
+
+Full detail, including the sBPF-version-selection mechanism (`-mcpu generic/v1/v2/v3`) and
+syscall-resolution model, is in [`PHASE-A-FINDINGS.md`](./PHASE-A-FINDINGS.md) §1-2.
+
+---
+
+## 3. The full Zig stack: dual-oracle conformance
+
+The reason this spike matters beyond "Zig can target Solana" is the pairing with a
+**second, independent Zig-native sBPF execution engine**: [`zbpf`](https://github.com/DavidB-77/zbpf),
+a standalone, byte/CU-exact sBPF VM extracted from the Vexor validator's own production
+execution path (no Bank, no AccountsDb, no consensus — load a `.so`, feed it accounts and
+instruction data, get back `r0`, logs, consumed compute units, and per-account mutations).
+
+That gives a **dual-oracle conformance** loop that nobody else in the Zig-on-Solana space
+currently offers:
+
+```
+   Zig source program
+          │
+          │  compiled by the same solana-zig toolchain this repo validates
+          ▼
+     hello_zig.so  ───────────────┬───────────────────────────┐
+          │                       │                            │
+          ▼                       ▼                            ▼
+   real Solana runtime      zbpf (Vexor's VM,           (future) Agave's own
+   (test-validator /            standalone)              solana-sbpf reference
+    mainnet/testnet)                                        interpreter
+          │                       │                            │
+          └──────── diff r0, logs, per-account bytes, CU ──────┘
+```
+
+This is not hypothetical wiring: **`zbpf`'s own M1 milestone gate reuses `hello_zig.so`
+built in this repo** as its known-answer test — asserting `r0 == 0`, the exact log line
+`"Hello world from Zig!"`, and `consumed_cu == 105`, matching Vexor's in-tree
+`vexor-program-test` harness output for identical inputs. The artifact this spike produced
+is already load-bearing for the sibling VM project.
+
+Why this is a real differentiator and not just novelty: any Zig program built against this
+SDK can be executed through **two independently-implemented sBPF engines** (real Agave, and
+Vexor's Zig VM) and the results diffed byte-for-byte and CU-for-CU. Catching a divergence
+before it reaches mainnet — whether the bug is in the *program*, the *SDK*, or *either VM* —
+is a CI-native conformance guarantee that Anchor/Rust-based tooling doesn't offer, because
+there is only one VM implementation in that stack. See [§6 item 4](#6-roadmap-to-a-production-sdk)
+for how this gets wired into CI (not done yet — today it's two artifacts that happen to
+agree, not an automated gate).
+
+---
+
+## 4. Quickstart: reproduce the spike
+
+Prerequisites: Linux or macOS, `git`, `curl`, and `readelf` (or `objdump`) if you want to
+re-verify the ELF yourself.
+
+```bash
+# Clone this repo (if you're reading this from elsewhere)
+git clone https://github.com/DavidB-77/vexor-zig-sdk.git
+cd vexor-zig-sdk
+
+# 1. Install the Solana-patched Zig compiler into solana-program-sdk-zig/solana-zig/
+cd solana-program-sdk-zig
+./install-solana-zig.sh
+cd ..
+
+# 2. Build the sample program
+cd hello
+../solana-program-sdk-zig/solana-zig/zig build --summary all
+
+# 3. Inspect the result
+ls -la zig-out/lib/hello_zig.so
+readelf -h zig-out/lib/hello_zig.so | grep Machine   # expect 0x107 (EM_SBF)
+readelf -s zig-out/lib/hello_zig.so                  # expect entrypoint + UND sol_log_
+```
+
+**Expected output:** a ~1.3 KB `.so`, `e_machine = 0x107`, a `GLOBAL FUNC entrypoint`
+symbol, and an undefined `sol_log_` symbol with a matching `.rel.dyn` entry. Nothing is
+deployed to any network by this recipe.
+
+**Known gotcha (see [§2](#2-phase-a-result-zig--sbpf-is-proven)):** if you try
+`solana.print("{d}", .{42})` or any `std.fmt`-based formatted logging, the build will fail
+with a stack-overflow-class compiler error, because `std.fmt`'s generic formatter pulls in
+big-integer division helpers that don't fit in sBPF's 4096-byte stack frame. Use
+`solana.log.log("a plain string literal")` instead until the SDK grows a
+stack-bounded formatting path.
+
+---
+
+## 5. Repo layout
+
+```
+zig-solana-sdk-spike/
+├── README.md                    — this file
+├── PHASE-A-FINDINGS.md          — the authoritative spike writeup (read this for full detail)
+├── hello/                       — minimal working Zig Solana program
+│   ├── src/main.zig             — entrypoint, calls solana.log.log()
+│   ├── build.zig                — wires the SDK's sbf_target + buildProgram()
+│   ├── build.zig.zon            — path-dependency on ../solana-program-sdk-zig
+│   └── zig-out/lib/hello_zig.so — built artifact (1376 bytes), kept for reference/reuse
+│       (compiler + build caches under hello/ are gitignored)
+└── solana-program-sdk-zig/      — vendored snapshot of joncinque/solana-program-sdk-zig
+    ├── src/                     — entrypoint, account, allocator, CPI, PDA, logging,
+    │                              clock/rent/slot_hashes sysvars, blake3/hash, bpf glue
+    ├── program-test/            — SDK's own Rust-shell-out test harness (not the Vexor one)
+    ├── install-solana-zig.sh    — downloads the patched compiler to ./solana-zig/ (gitignored)
+    └── LICENSE                  — Apache-2.0 (upstream, unmodified)
+```
+
+---
+
+## 6. Roadmap to a production SDK
+
+This spike proves the *floor* — the compiler works. Getting from here to a production-grade
+SDK requires real, currently-unbuilt work. In priority order (mirrors
+[`PHASE-A-FINDINGS.md`](./PHASE-A-FINDINGS.md) §4's "top 5 gaps", itself scoped against a
+Phase B–E "100% production" bar from the broader exploration doc):
+
+1. **Serialization + comptime safety layer — the Anchor-parity moat.** Borsh/bincode exist
+   as separate `joncinque/*` packages, but there is no unified, comptime-enforced
+   account-validation model (automatic signer/owner/discriminator/account-substitution
+   checks, the thing that makes Anchor's `#[derive(Accounts)]` valuable). This is the
+   single biggest adoption argument for a Zig SDK and it does not exist yet. Bundled with
+   this: fix the `std.fmt` → bigint-division stack-overflow trap (§2/§4) as part of a
+   hardened, CU-bounded logging/formatting story.
+
+2. **Syscall/sysvar completeness + sBPF-version tracking.** The vendored SDK currently
+   shims roughly nine syscalls. Production needs the full modern surface: keccak,
+   secp256k1, poseidon, alt_bn128/curve ops, `sol_get_stack_height`,
+   `sol_remaining_compute_units`, `get_epoch_schedule`/`epoch_rewards`/`last_restart_slot`,
+   `set_return_data`/`get_return_data`, plus a committed policy for tracking newly-activated
+   syscalls each time Agave ships an sBPF/feature-gate upgrade (v0→v3 is selectable today
+   via `-mcpu`, but staying current is an ongoing cost, not a one-time build).
+
+3. **IDL generation + client parity — make-or-break, Phase C.** No Codama/Anchor-compatible
+   IDL emission exists, which means JS/TS (`@solana/web3.js`) clients, wallets, and
+   explorers cannot call a Zig-built program without hand-rolled instruction encoding. Most
+   alternative-language Solana SDKs die at exactly this gap. Zig's comptime is a genuine
+   structural advantage here (an IDL can in principle be generated from a program's own
+   comptime type information) but none of that tooling is built.
+
+4. **Test/conformance harness + dual-oracle wiring.** The upstream SDK ships a
+   `program-test/` directory that shells out to Rust's `solana-program-test`. The
+   differentiator described in [§3](#3-the-full-zig-stack-dual-oracle-conformance) —
+   running the same program through **both** Vexor's `zbpf` VM and real Agave, then diffing
+   byte- and CU-for-CU — is not wired into this repo or into CI yet; today it's two
+   artifacts (`hello_zig.so` here, `zbpf`'s KAT there) that happen to agree by construction,
+   not an automated regression gate. LiteSVM/bankrun/`solana-test-validator` integration for
+   fast local dev loops is also missing.
+
+5. **Production hardening.** No independent security audit. No `solana-verify`-style
+   reproducible/verifiable build support (table stakes for on-chain trust — anyone deploying
+   a program should be able to prove the on-chain bytes match a public source tree). SPL
+   Token / Token-2022 (with extensions) typed bindings exist only as a separate, early-stage
+   `joncinque/*` repo, not as first-class citizens here. Compute-unit-determinism guarantees
+   and benchmarks against an equivalent Anchor program — the "this could be cheaper" pitch —
+   are entirely unmeasured.
+
+None of the above is started in this repo today. This README exists to make that explicit,
+not to imply otherwise.
+
+---
+
+## 7. Honest positioning
+
+**`solana-program-sdk-zig` already exists and works.** This spike's contribution is not
+"discovering that Zig can target Solana" — `joncinque`'s toolchain already proved that, is
+actively maintained, and tracks upstream Zig releases responsibly. Framing this project as
+a novel toolchain would be dishonest.
+
+The recommendation coming out of Phase A (detailed in
+[`PHASE-A-FINDINGS.md`](./PHASE-A-FINDINGS.md) §3) is:
+
+- **Do not rebuild the compiler.** `solana-zig-bootstrap` (the patched LLVM/Zig sBPF
+  backend) is the hard, thankless, and already-solved part of this problem. It tracks
+  `platform-tools` versioning and gets rebased onto new Zig releases within weeks.
+  Reinventing it burns scarce LLVM-backend expertise for zero product differentiation.
+  Consume its prebuilt releases; only fork it if the maintainer goes dark or a needed sBPF
+  version isn't shipped.
+- **Vendor/contribute to the SDK layer**, not replace it. `solana-program-sdk-zig` plus its
+  sibling packages (borsh/bincode/SPL/mpl-token-metadata) is small (~13 source files under
+  `src/`, tens of KB) and permissively licensed — a tractable surface to harden and extend.
+  This is where a comptime-safety layer, syscall completeness, and IDL generation actually
+  differentiate a fork from the upstream project.
+- **The unique edge is the VM pairing, not the toolchain.** Vexor's own sBPF VM
+  (`zbpf`, [§3](#3-the-full-zig-stack-dual-oracle-conformance)) as a built-in conformance
+  oracle — diffing byte output and compute-unit accounting against real Agave — is
+  orthogonal to which compiler emits the `.so` and is the thing no purely-toolchain fork can
+  offer on its own.
+
+So: **our wedge is production-grade quality, a comptime-enforced safety layer, and the
+full-Zig-stack dual-oracle conformance story — not the existence of a Zig-to-sBPF compiler,
+which the community already built.** Anyone evaluating this repo should treat it as
+pre-production and testnet-grade exploratory work, not a shipping alternative to Anchor.
+
+---
+
+## 8. Attribution and license
+
+**Toolchain and SDK base** — this spike builds entirely on work by
+[`joncinque`](https://github.com/joncinque):
+
+- [`solana-program-sdk-zig`](https://github.com/joncinque/solana-program-sdk-zig) — the Zig
+  SDK vendored (unmodified) in [`solana-program-sdk-zig/`](./solana-program-sdk-zig) of this
+  repo. Licensed **Apache-2.0** (see [`solana-program-sdk-zig/LICENSE`](./solana-program-sdk-zig/LICENSE),
+  unmodified from upstream).
+- [`solana-zig-bootstrap`](https://github.com/joncinque/solana-zig-bootstrap) — the patched
+  Zig+LLVM compiler that actually emits sBPF. Not vendored in this repo (downloaded on
+  demand by `install-solana-zig.sh` into a gitignored `solana-zig/` directory); see its own
+  repository for license terms.
+- [`solana-helloworld-zig`](https://github.com/joncinque/solana-helloworld-zig) and the
+  sibling `joncinque/*` packages (base58, bincode, borsh, SPL, mpl-token-metadata) referenced
+  throughout this README and `PHASE-A-FINDINGS.md` as the broader ecosystem this SDK layer
+  sits in.
+
+**This repo's own content** (`hello/` sample program, `PHASE-A-FINDINGS.md`, this README) —
+license **TBD**. No new original SDK code has been written here yet (Phase A is evaluation
+and vendoring, not authorship); a license will be chosen once this project moves from spike
+to an actual maintained fork/contribution (Apache-2.0, matching the upstream SDK, is the
+likely default — stated here honestly as not yet decided rather than assumed).
+
+**Sibling Vexor-stack projects referenced above** — [`zbpf`](https://github.com/DavidB-77/zbpf)
+is a separate, independently-licensed public repository (Apache-2.0); `vexor-program-test`
+is an in-tree module of the private Vexor validator monorepo, not yet extracted to a
+standalone public repo. Neither is vendored into or governed by this repository — they are
+linked here only to document the "full Zig stack" architecture this spike is one layer of.
