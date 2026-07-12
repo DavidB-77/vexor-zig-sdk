@@ -1,0 +1,6 @@
+solana-program-sdk-zig/solana-zig/
+solana-helloworld-zig/solana-zig/
+**/zig-cache/
+**/.zig-cache/
+**/zig-out/
+*.tar.bz2
