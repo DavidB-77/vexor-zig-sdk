@@ -1,0 +1,8 @@
+.vscode/
+.direnv/
+.envrc
+
+solana-zig/
+zig-cache/
+zig-out/
+.zig-cache/
