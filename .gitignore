@@ -4,3 +4,4 @@ solana-helloworld-zig/solana-zig/
 **/.zig-cache/
 **/zig-out/
 *.tar.bz2
+**/zig-pkg/

@@ -1,0 +1,78 @@
+//! Typed cross-program-invocation (CPI) helpers.
+//!
+//! CPI is language-agnostic at the ABI: a Zig program calls a Rust/Anchor/SPL
+//! program through the same `sol_invoke_signed_c` contract (an `Instruction` =
+//! program id + account metas + data, plus `Account.Info`s and optional signer
+//! seeds). The vendored SDK exposes that raw call on `Instruction`; this module
+//! wraps it so a call is one typed, checked function instead of hand-assembled
+//! parallel arrays — and folds in a `systemTransfer` convenience for the most
+//! common CPI (System Program lamport transfer).
+
+const std = @import("std");
+const sol = @import("solana_program_sdk");
+const Account = sol.account.Account;
+const PublicKey = sol.public_key.PublicKey;
+const Instruction = sol.instruction.Instruction;
+
+/// The System Program id (`11111111111111111111111111111111`).
+pub const system_program_id = PublicKey.comptimeFromBase58("11111111111111111111111111111111");
+
+/// Invoke `program_id` with the given account metas and instruction data.
+/// `infos` must contain an `Account.Info` for every account referenced by the
+/// callee (order-independent; the runtime matches by key).
+pub fn invoke(
+    program_id: *const PublicKey,
+    metas: []const Account.Param,
+    data: []const u8,
+    infos: []const Account.Info,
+) !void {
+    const ix = Instruction.from(.{ .program_id = program_id, .accounts = metas, .data = data });
+    return ix.invoke(infos);
+}
+
+/// Like `invoke`, but signs for one or more PDAs. `signer_seeds` is the nested
+/// `[]const []const []const u8` shape the runtime expects: one seed-set per PDA
+/// signer, each a list of seed byte-slices (bump included).
+pub fn invokeSigned(
+    program_id: *const PublicKey,
+    metas: []const Account.Param,
+    data: []const u8,
+    infos: []const Account.Info,
+    signer_seeds: []const []const []const u8,
+) !void {
+    const ix = Instruction.from(.{ .program_id = program_id, .accounts = metas, .data = data });
+    return ix.invokeSigned(infos, signer_seeds);
+}
+
+/// System Program `Transfer` instruction data: 4-byte little-endian tag `2`
+/// followed by the u64 lamport amount.
+fn transferData(lamports: u64) [12]u8 {
+    var buf: [12]u8 = undefined;
+    std.mem.writeInt(u32, buf[0..4], 2, .little); // SystemInstruction::Transfer
+    std.mem.writeInt(u64, buf[4..12], lamports, .little);
+    return buf;
+}
+
+/// Transfer `lamports` from `from` to `to` via the System Program. `from` must
+/// be a signer (or a PDA signed via `invokeSigned` — use `invokeSigned`
+/// directly for that case). Both accounts must be writable.
+pub fn systemTransfer(from: Account, to: Account, lamports: u64) !void {
+    const data = transferData(lamports);
+    const metas = [_]Account.Param{
+        .{ .id = &from.ptr.id, .is_writable = true, .is_signer = true },
+        .{ .id = &to.ptr.id, .is_writable = true, .is_signer = false },
+    };
+    const infos = [_]Account.Info{ from.info(), to.info() };
+    return invoke(&system_program_id, &metas, &data, &infos);
+}
+
+const testing = std.testing;
+
+test "cpi: system transfer instruction data encoding" {
+    const data = transferData(1_000_000);
+    try testing.expectEqualSlices(u8, &.{ 2, 0, 0, 0, 0x40, 0x42, 0x0f, 0, 0, 0, 0, 0 }, &data);
+}
+
+test "cpi: system program id" {
+    try testing.expectFmt("11111111111111111111111111111111", "{f}", .{system_program_id});
+}

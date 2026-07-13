@@ -4,10 +4,15 @@
 programs (compiled to sBPF).**
 
 **Status: exploratory / testnet-grade / NOT production.** This repo is a spike, not a
-shipping SDK. It answers one narrow question — *"can we compile a Zig program to a
+shipping SDK. Phase A answered one narrow question — *"can we compile a Zig program to a
 Solana-loadable sBPF `.so` today, and is the community toolchain healthy enough to build
-on?"* — and the answer is **yes**. Everything past that (safety layer, IDL generation,
-conformance CI, audits) is roadmap, not code, and is called out honestly below.
+on?"* — and the answer is **yes**. **Phase B (this update) builds the first original SDK
+code on top of that floor: [`vexor-sdk/`](./vexor-sdk) — the ergonomic + comptime-safety
+layer** (declarative comptime account validation, a typed entrypoint, Borsh, PDA/CPI
+helpers, sBPF-safe formatting) plus a real example program and a live dual-oracle
+conformance run. See [Phase B: the vexor-sdk layer](#phase-b-the-vexor-sdk-layer) below.
+Everything past that (IDL generation, audit, SPL bindings) is still roadmap, not code, and
+is called out honestly.
 
 If you only read one file, read [`PHASE-A-FINDINGS.md`](./PHASE-A-FINDINGS.md) — it is the
 authoritative spike writeup this README summarizes and links out from.
@@ -18,6 +23,7 @@ authoritative spike writeup this README summarizes and links out from.
 
 - [1. What this is](#1-what-this-is)
 - [2. Phase-A result: Zig → sBPF is proven](#2-phase-a-result-zig--sbpf-is-proven)
+- [Phase B: the vexor-sdk layer](#phase-b-the-vexor-sdk-layer)
 - [3. The full Zig stack: dual-oracle conformance](#3-the-full-zig-stack-dual-oracle-conformance)
 - [4. Quickstart: reproduce the spike](#4-quickstart-reproduce-the-spike)
 - [5. Repo layout](#5-repo-layout)
@@ -191,6 +197,119 @@ syscall-resolution model, is in [`PHASE-A-FINDINGS.md`](./PHASE-A-FINDINGS.md) �
 
 ---
 
+## Phase B: the vexor-sdk layer
+
+Phase A proved the compiler. **Phase B builds the developer-facing layer** — the part that
+is actually a *product* rather than a feasibility check — as a new module,
+[`vexor-sdk/`](./vexor-sdk), that **wraps and extends** the vendored community
+`solana-program-sdk-zig` (it does not rewrite the toolchain). This is the Zig answer to
+Anchor, with the key structural difference that everything Anchor does with proc-macros,
+`vexor-sdk` does with **`comptime`** — inspectable, debuggable Zig, no macro expansion.
+
+### What Phase B built (`vexor-sdk/src/`, ~660 LoC + tests)
+
+| Module | Purpose |
+|---|---|
+| [`accounts.zig`](./vexor-sdk/src/accounts.zig) | **The headline.** `Accounts(schema)` — declarative, comptime-generated account validation (the Anchor `#[account(...)]` analog). |
+| [`entrypoint.zig`](./vexor-sdk/src/entrypoint.zig) | `run(input, Program)` — hides the raw sBPF input-region parse, typed dispatch, and error→status-code mapping. |
+| [`borsh.zig`](./vexor-sdk/src/borsh.zig) | Comptime-derived Borsh (de)serialization from a Zig type (ints/bool/enum/array/struct), no `std.fmt` bigint path. |
+| [`pda.zig`](./vexor-sdk/src/pda.zig) | Ergonomic `find`/`create` + `deriveAndVerify` (runtime PDA-substitution guard). |
+| [`cpi.zig`](./vexor-sdk/src/cpi.zig) | Typed `invoke`/`invokeSigned` + a `systemTransfer` convenience. |
+| [`fmt.zig`](./vexor-sdk/src/fmt.zig) | Stack-bounded integer logging — the fix for the Phase-A `std.fmt`→`__udivei4` 4 KB-stack trap. |
+
+### The comptime-safety mechanism (and the exploit it catches)
+
+You declare a schema — an ordered list of named accounts, each carrying a `Constraint`
+(`is_signer`, `is_writable`, `owner == <program>`, `address == <pubkey>`, `executable`, a
+data `discriminator`). `Accounts(schema)` reifies (via Zig 0.16's `@Struct`) a typed struct
+with one `Account` field per entry and a `parse(ctx)` method **whose validation body is
+generated at compile time by an `inline for` over the schema**. Because the schema is
+comptime, an account with no constraints emits *no* branches and a signer account emits
+*exactly one* — the same zero-overhead cost model as Anchor's generated code, but there is
+no reflection, allocation, or dynamic dispatch at runtime. Each constraint maps to a
+distinct exploit class:
+
+| Constraint | Exploit prevented | Error on violation |
+|---|---|---|
+| `is_signer` | missing signer check (the #1 Solana bug) | `MissingRequiredSignature` |
+| `owner` | owner confusion | `InvalidAccountOwner` |
+| `address` | account substitution | `InvalidAccountAddress` |
+| `discriminator` | wrong-type / uninitialized account | `AccountDiscriminatorMismatch` |
+
+The **deliberate safety violation is caught by a green unit test**
+(`accounts.zig` → *"accounts: missing signer is rejected"*): a schema requires a signer, an
+account is passed **without** its signature, and `parse` returns
+`error.MissingRequiredSignature` at validation time instead of silently executing.
+`vexor-sdk`'s host test suite is **15/15 passing** (signer/owner/address/too-few-accounts
+rejection, Borsh round-trips + truncation/bad-tag errors, PDA derive-and-verify, CPI
+encoding, decimal formatting).
+
+### The example program: `examples/counter/`
+
+[`examples/counter/`](./examples/counter) is a small but real program that uses the whole
+layer end to end: `entrypoint.run` for dispatch, `borsh` for the instruction discriminant +
+payload, `Accounts(schema)` comptime validation (authority must sign; the counter account
+must be program-owned + writable), `pda.deriveAndVerify` as a runtime substitution guard
+(the counter must be the PDA `["counter", authority]`), a `cpi.systemTransfer` on the
+`fund` path, and `fmt.logKv` to log the new count without the bigint stack trap. It compiles
+to a valid sBPF object:
+
+```
+$ readelf -h examples/counter/zig-out/lib/counter.so | grep Machine
+  Machine:  <unknown>: 0x107          # 0x107 = 263 = EM_SBF ✅
+```
+
+with the expected undefined syscall shims present: `entrypoint` (FUNC), `sol_log_`,
+`sol_try_find_program_address` (PDA), and `sol_invoke_signed_c` (CPI).
+
+### Dual-oracle conformance — made real
+
+[`conformance/`](./conformance) runs that exact `counter.so` through **`zbpf` — Vexor's own
+sBPF VM** (§3) — and asserts the result. This is the differentiator no Rust/Anchor stack
+offers, because there is only one VM in that world; here the SDK's output is checked against
+the same engine the validator votes with. The `increment(5)` instruction against the true
+PDA account produces:
+
+```
+$ cd conformance && zig build run          # built with vanilla zig 0.15.2 (zbpf's target)
+=== vexor-sdk counter.so through zbpf (Vexor VM) ===
+sbpf_version = v0
+success      = true
+return_code  = 0
+consumed_cu  = 1776 (exact)
+  log: counter=5
+  mutated f4.. new_state(LE) = 5 0 0 0 0 0 0 0
+CONFORMANCE OK: counter 0 -> 5, exact CU = 1776
+```
+
+r0 = 0, the counter PDA is mutated `0 → 5`, the `fmt.logKv` line `counter=5` proves the
+stack-safe formatter runs on-chain via `sol_log_`, and the VM reports an **exact 1776 CU**
+charge (the number the live validator would bill). A CI gate would fail on any drift in r0,
+mutation, or CU. (`zbpf` targets vanilla Zig 0.15.2 while the SDK toolchain is the 0.16
+fork, so the two are not co-compiled — the counter PDA + program-id constants in the runner
+are derived offline with the SDK, exactly as an off-chain client would; the exact command
+is in [`conformance/`](./conformance).)
+
+### What Phase B did *not* do (deferred to Phase C–E)
+
+Unchanged from the roadmap in [§6](#6-roadmap-to-a-production-sdk); Phase B closes gap **#1**
+(the comptime-safety + serialization layer) and lights up gap **#4** (dual-oracle
+conformance, now a real passing run rather than "two artifacts that agree"). Still open:
+
+- **Phase C — IDL generation + client parity** (gap #3): no Codama/Anchor-compatible IDL
+  emission yet, so JS/TS + Rust clients still can't call a `vexor-sdk` program without
+  hand-rolled encoding. Comptime type info makes this tractable but none of it is built.
+- **Phase C — syscall/sysvar completeness + sBPF-version tracking** (gap #2).
+- **Phase D — a deployed flagship program** (the counter is an example, not a product) and
+  the CU-vs-Anchor benchmark that turns "1776 CU" into a published "cheaper than Anchor"
+  claim.
+- **Phase E — security audit, verifiable builds, first-class SPL/Token-2022 bindings**
+  (gap #5). `vexor-sdk` is testnet-grade exploratory code; **do not deploy it to mainnet**.
+- Borsh `Vec`/`Option`/`String` (heap-backed, length-prefixed types) and a fuller CPI
+  meta-builder are also Phase-C ergonomics work.
+
+---
+
 ## 3. The full Zig stack: dual-oracle conformance
 
 The reason this spike matters beyond "Zig can target Solana" is the pairing with a
@@ -278,7 +397,20 @@ stack-bounded formatting path.
 zig-solana-sdk-spike/
 ├── README.md                    — this file
 ├── PHASE-A-FINDINGS.md          — the authoritative spike writeup (read this for full detail)
-├── hello/                       — minimal working Zig Solana program
+├── vexor-sdk/                   — Phase B: the ergonomic + comptime-safety SDK layer
+│   ├── src/accounts.zig         — comptime Accounts(schema) validation (the headline)
+│   ├── src/entrypoint.zig       — run(input, Program) wrapper
+│   ├── src/borsh.zig            — comptime-derived Borsh (de)serialization
+│   ├── src/pda.zig              — PDA find/create + deriveAndVerify guard
+│   ├── src/cpi.zig              — typed invoke/invokeSigned + systemTransfer
+│   ├── src/fmt.zig              — sBPF-stack-safe integer logging
+│   └── build.zig(.zon)          — module + `zig build test` (15/15 host tests)
+├── examples/counter/            — Phase B: real program using the whole SDK layer
+│   └── zig-out/lib/counter.so   — built sBPF object (EM_SBF), kept for reference/conformance
+├── conformance/                 — Phase B: runs counter.so through zbpf (Vexor's VM)
+│   ├── src/run_counter.zig      — `zig build run` -> r0/logs/mutations/exact CU
+│   └── counter.so               — the fixture the runner loads
+├── hello/                       — minimal working Zig Solana program (Phase A)
 │   ├── src/main.zig             — entrypoint, calls solana.log.log()
 │   ├── build.zig                — wires the SDK's sbf_target + buildProgram()
 │   ├── build.zig.zon            — path-dependency on ../solana-program-sdk-zig

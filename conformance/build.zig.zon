@@ -1,0 +1,12 @@
+.{
+    .name = .vexor_sdk_conformance,
+    .version = "0.1.0",
+    .fingerprint = 0xab8d0f879aee3084,
+    .minimum_zig_version = "0.15.2",
+    .dependencies = .{
+        .zbpf = .{
+            .path = "../../zbpf",
+        },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "src" },
+}
