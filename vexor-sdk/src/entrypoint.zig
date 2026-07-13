@@ -4,17 +4,33 @@
 //! with `pub fn process(ctx: *const Context) anyerror!void`, then a one-line
 //! exported `entrypoint` that forwards to `run`. `run` parses the input region
 //! into a typed `Context` (accounts + instruction data), dispatches, and maps
-//! the Zig error union to the sBPF return-code contract (0 == success, non-zero
-//! == failure). On error it logs the error name so a failing program is
+//! the Zig error union to the sBPF return-code contract:
+//!
+//!   * success → `0`;
+//!   * a program-declared error (`pub const program_errors` on the Program
+//!     type, 6000-offset codes) → the native `Custom(code)` encoding (low 32
+//!     bits; `Custom(0)` → `1 << 32`);
+//!   * an SDK constraint/parse error → the matching native builtin
+//!     (`code << 32`, e.g. `MissingRequiredSignature` → `8 << 32`);
+//!   * anything unmapped → `INVALID_ARGUMENT` (`2 << 32`).
+//!
+//! (Phase B returned a flat `1`, which clients decode as a bogus `Custom(1)` —
+//! fixed per the framework-compatibility study MUST-FIX #4; see `errors.zig`.)
+//! On error the error name is also logged, so a failing program remains
 //! self-explaining in the transaction logs.
 
 const std = @import("std");
 const sol = @import("solana_program_sdk");
+const errors = @import("errors.zig");
 const Context = sol.context.Context;
 const log = sol.log;
 
 /// Parse the sBPF input region, dispatch to `Program.process`, and return the
-/// sBPF status code. Any error is logged by name and mapped to `1`.
+/// sBPF status code. Any error is logged by name and mapped per `errors.zig`.
+///
+/// If `Program` declares `pub const program_errors: []const errors.ErrorCode`
+/// (6000-offset codes, the same list its IDL manifest publishes), thrown errors
+/// matching those names return the declared `Custom` code.
 ///
 /// Usage:
 /// ```zig
@@ -25,16 +41,21 @@ const log = sol.log;
 pub fn run(input: [*]u8, comptime Program: type) u64 {
     const ctx = Context.load(input) catch {
         log.log("vexor: failed to parse input region");
-        return 1;
+        return errors.INVALID_ARGUMENT;
     };
     Program.process(&ctx) catch |err| {
         log.log(errName(err));
-        return 1;
+        return errors.toReturnCode(programErrors(Program), err);
     };
     return 0;
 }
 
-/// Map an error to a stable "vexor: <ErrorName>" string without pulling in
+/// The program's declared custom-error table, or empty if it has none.
+fn programErrors(comptime Program: type) []const errors.ErrorCode {
+    return if (@hasDecl(Program, "program_errors")) Program.program_errors else &.{};
+}
+
+/// Map an error to a stable "<ErrorName>" string without pulling in
 /// `std.fmt`. `@errorName` is a compiler-provided constant string, so this is
 /// stack-safe on sBPF.
 fn errName(err: anyerror) []const u8 {
@@ -78,12 +99,38 @@ test "entrypoint: run returns 0 when process succeeds" {
     try testing.expectEqual(@as(u64, 0), run(&input, Ok));
 }
 
-test "entrypoint: run returns 1 when process errors" {
+test "entrypoint: an unmapped error returns INVALID_ARGUMENT, never a bogus Custom" {
     const Fails = struct {
         pub fn process(_: *const Context) !void {
             return error.DeliberateFailure;
         }
     };
     var input align(8) = mkInput(&.{1});
-    try testing.expectEqual(@as(u64, 1), run(&input, Fails));
+    const code = run(&input, Fails);
+    try testing.expectEqual(errors.INVALID_ARGUMENT, code);
+    try testing.expectEqual(@as(u32, 0), @as(u32, @truncate(code))); // low 32 empty
+}
+
+test "entrypoint: an SDK constraint error returns its native builtin code" {
+    const MissingSigner = struct {
+        pub fn process(_: *const Context) !void {
+            return error.MissingRequiredSignature;
+        }
+    };
+    var input align(8) = mkInput(&.{1});
+    try testing.expectEqual(errors.MISSING_REQUIRED_SIGNATURES, run(&input, MissingSigner));
+}
+
+test "entrypoint: a declared program error returns its 6000-offset Custom code" {
+    const WithErrors = struct {
+        pub const program_errors = &[_]errors.ErrorCode{
+            .{ .code = 6000, .name = "MissingInstructionTag", .msg = "instruction data was empty" },
+            .{ .code = 6002, .name = "CounterPdaMismatch", .msg = "" },
+        };
+        pub fn process(_: *const Context) !void {
+            return error.CounterPdaMismatch;
+        }
+    };
+    var input align(8) = mkInput(&.{1});
+    try testing.expectEqual(@as(u64, 6002), run(&input, WithErrors));
 }

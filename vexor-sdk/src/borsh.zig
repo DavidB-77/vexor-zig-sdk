@@ -7,10 +7,18 @@
 //!
 //! Supported field types (sufficient for instruction data + simple account
 //! layouts): unsigned/signed integers (little-endian), bool (1 byte),
-//! `enum` (encoded as its tag integer), fixed-length arrays, and structs of
-//! the above (recursively). Vec/Option/String are intentionally out of scope
-//! for Phase B (they require the heap allocator and length prefixes) and are
-//! flagged as Phase-C work.
+//! `enum(u8)` (encoded as EXACTLY 1 byte — see below), fixed-length arrays,
+//! and structs of the above (recursively). Vec/Option/String are intentionally
+//! out of scope for Phase B (they require the heap allocator and length
+//! prefixes) and are flagged as Phase-C work.
+//!
+//! **Enum width (framework-study MUST-FIX 5b):** the Borsh spec — and borsh-rs,
+//! hence Anchor — serializes an enum as a **1-byte ordinal ALWAYS**, regardless
+//! of variant count. An earlier revision of this file encoded the Zig tag-type
+//! width (`enum(u32)` → 4 bytes), which is NOT Borsh. The fix chosen here is a
+//! `@compileError` on any Borsh-position enum whose tag type is not `u8`: an
+//! `enum(u8)` encodes as the single tag byte (spec-conformant), and any wider
+//! tag is rejected LOUDLY at compile time instead of silently mis-encoding.
 
 const std = @import("std");
 
@@ -27,7 +35,10 @@ pub fn sizeOf(comptime T: type) usize {
     return switch (@typeInfo(T)) {
         .int => |i| @divExact(i.bits, 8),
         .bool => 1,
-        .@"enum" => |e| @divExact(@typeInfo(e.tag_type).int.bits, 8),
+        // Borsh enum = 1-byte ordinal ALWAYS; only enum(u8) is representable.
+        .@"enum" => |e| if (e.tag_type == u8) 1 else @compileError(
+            "borsh: enum " ++ @typeName(T) ++ " must have a u8 tag (Borsh encodes enums as a 1-byte ordinal)",
+        ),
         .array => |a| a.len * sizeOf(a.child),
         .@"struct" => |s| blk: {
             var total: usize = 0;
@@ -68,8 +79,10 @@ fn readValue(comptime T: type, bytes: []const u8, offset: *usize) Error!T {
             return b != 0;
         },
         .@"enum" => |e| {
-            const Tag = e.tag_type;
-            const tag = try readValue(Tag, bytes, offset);
+            if (e.tag_type != u8) @compileError(
+                "borsh: enum " ++ @typeName(T) ++ " must have a u8 tag (Borsh encodes enums as a 1-byte ordinal)",
+            );
+            const tag = try readValue(u8, bytes, offset);
             return std.enums.fromInt(T, tag) orelse Error.BorshBadEnumTag;
         },
         .array => |a| {
@@ -110,7 +123,12 @@ fn writeValue(comptime T: type, value: T, buf: []u8, offset: *usize) Error!void 
             buf[offset.*] = @intFromBool(value);
             offset.* += 1;
         },
-        .@"enum" => |e| try writeValue(e.tag_type, @intFromEnum(value), buf, offset),
+        .@"enum" => |e| {
+            if (e.tag_type != u8) @compileError(
+                "borsh: enum " ++ @typeName(T) ++ " must have a u8 tag (Borsh encodes enums as a 1-byte ordinal)",
+            );
+            try writeValue(u8, @intFromEnum(value), buf, offset);
+        },
         .array => |a| {
             var i: usize = 0;
             while (i < a.len) : (i += 1) try writeValue(a.child, value[i], buf, offset);
@@ -142,7 +160,7 @@ test "borsh: sizeOf of every supported fixed type" {
     try testing.expectEqual(@as(usize, 16), sizeOf(u128));
     try testing.expectEqual(@as(usize, 8), sizeOf(i64));
     try testing.expectEqual(@as(usize, 1), sizeOf(bool));
-    try testing.expectEqual(@as(usize, 4), sizeOf(enum(u32) { a, b }));
+    try testing.expectEqual(@as(usize, 1), sizeOf(enum(u8) { a, b })); // Borsh enum = 1 byte ALWAYS
     try testing.expectEqual(@as(usize, 12), sizeOf([3]u32));
     try testing.expectEqual(@as(usize, 10), sizeOf(struct { a: u8, b: u64, c: bool }));
 }
@@ -194,11 +212,16 @@ test "borsh: bool round-trips and encodes as a single byte" {
 
 // --- enum ------------------------------------------------------------------
 
-test "borsh: enum discriminant (u32 tag)" {
-    const Kind = enum(u32) { init, increment, decrement };
-    var buf: [4]u8 = undefined;
+// MUST-FIX 5b regression test: a Borsh enum is ALWAYS exactly 1 byte on the
+// wire (the spec's u8 ordinal). enum(u32) — which an earlier revision encoded
+// as 4 bytes — is now a compile error, so it cannot appear in a Borsh position.
+test "borsh: enum encodes as EXACTLY one byte (Borsh 1-byte ordinal)" {
+    const Kind = enum(u8) { init, increment, decrement };
+    try testing.expectEqual(@as(usize, 1), sizeOf(Kind));
+    var buf: [1]u8 = undefined;
     const bytes = try serialize(Kind, .increment, &buf);
-    try testing.expectEqualSlices(u8, &.{ 1, 0, 0, 0 }, bytes);
+    try testing.expectEqual(@as(usize, 1), bytes.len);
+    try testing.expectEqualSlices(u8, &.{1}, bytes);
     try testing.expectEqual(Kind.increment, try deserialize(Kind, bytes));
 }
 
@@ -207,6 +230,15 @@ test "borsh: enum discriminant (u8 tag)" {
     try testing.expectEqual(Tag.c, try roundtrip(Tag, .c));
     var buf: [1]u8 = undefined;
     try testing.expectEqualSlices(u8, &.{2}, try serialize(Tag, .c, &buf));
+}
+
+test "borsh: enum inside a struct occupies exactly one byte" {
+    const Ix = struct { kind: enum(u8) { a, b }, amount: u64 };
+    try testing.expectEqual(@as(usize, 9), sizeOf(Ix)); // 1 + 8, NOT 4 + 8
+    var buf: [9]u8 = undefined;
+    const bytes = try serialize(Ix, .{ .kind = .b, .amount = 2 }, &buf);
+    try testing.expectEqual(@as(u8, 1), bytes[0]);
+    try testing.expectEqual(@as(u8, 2), bytes[1]); // amount LE starts at byte 1
 }
 
 // --- fixed-length arrays ---------------------------------------------------

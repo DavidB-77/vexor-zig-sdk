@@ -45,10 +45,18 @@ const FundArgs = struct { lamports: u64 };
 
 /// Accounts schema for `increment`: comptime-validated.
 ///   [0] authority — must sign.
-///   [1] counter   — must be writable and owned by THIS program.
+///   [1] counter   — must be writable and owned by THIS program; its address is
+///       the PDA ["counter", authority] (declared here via `pda_seeds` — the
+///       IDL emits it so clients auto-derive; the runtime check is the
+///       `deriveAndVerify` call in `increment()` until Phase D enforces the
+///       declared seeds in `parse` itself).
 const IncrementAccounts = vexor.accounts.Accounts(&.{
     .{ .name = "authority", .constraint = .{ .is_signer = true } },
-    .{ .name = "counter", .constraint = .{ .is_writable = true, .owner = program_id } },
+    .{ .name = "counter", .constraint = .{
+        .is_writable = true,
+        .owner = program_id,
+        .pda_seeds = &.{ .{ .literal = "counter" }, .{ .account = "authority" } },
+    } },
 });
 
 /// Accounts schema for `fund`: authority signs & is writable (pays), counter
@@ -60,12 +68,13 @@ const FundAccounts = vexor.accounts.Accounts(&.{
 });
 
 /// IDL manifest (Phase C) — the single source of truth the `zig build idl`
-/// step walks to emit `idl.json`. Every field references the SAME dispatch
-/// inputs used above: the `Tag` enum values (the real 1-byte instruction
-/// discriminators), the `*Args` Borsh structs, the `*Accounts` comptime
-/// validators (whose retained schema supplies signer/mut), the PDA seeds this
-/// program actually derives, and the on-chain `CounterState` layout. It is a
-/// comptime-only declaration — stripped from the on-chain object, zero CU.
+/// step walks to emit `idl.json` in the Anchor-0.30 shape. Every field
+/// references the SAME dispatch inputs used above: the `Tag` enum values (the
+/// real 1-byte instruction discriminators — custom-tag mode, declared bytes),
+/// the `*Args` Borsh structs, the `*Accounts` comptime validators (whose
+/// retained schema supplies writable/signer AND the PDA seeds), the on-chain
+/// `CounterState` layout, and the `Counter.program_errors` table the
+/// entrypoint returns. Comptime-only — stripped from the on-chain object.
 pub const program_idl: vexor.idl.Idl = .{
     .name = "counter",
     .version = "0.1.0",
@@ -73,18 +82,13 @@ pub const program_idl: vexor.idl.Idl = .{
     .instructions = &.{
         .{
             .name = "increment",
-            .discriminant = @intFromEnum(Tag.increment),
+            .discriminator = &.{@intFromEnum(Tag.increment)},
             .Args = IncrementArgs,
             .Accounts = IncrementAccounts,
-            // counter is the PDA ["counter", authority] (verified in increment()).
-            .pdas = &.{.{ .account = "counter", .seeds = &.{
-                .{ .literal = "counter" },
-                .{ .account = "authority" },
-            } }},
         },
         .{
             .name = "fund",
-            .discriminant = @intFromEnum(Tag.fund),
+            .discriminator = &.{@intFromEnum(Tag.fund)},
             .Args = FundArgs,
             .Accounts = FundAccounts,
         },
@@ -93,15 +97,21 @@ pub const program_idl: vexor.idl.Idl = .{
     .accounts = &.{
         .{ .name = "CounterState", .Layout = CounterState, .discriminator = null },
     },
-    .errors = &.{
-        .{ .code = 0, .name = "MissingInstructionTag", .msg = "instruction data was empty" },
-        .{ .code = 1, .name = "BadInstructionTag", .msg = "unknown instruction discriminant" },
-        .{ .code = 2, .name = "CounterPdaMismatch", .msg = "counter is not the PDA for this authority" },
-        .{ .code = 3, .name = "CounterAccountTooSmall", .msg = "counter account data is undersized" },
-    },
+    .errors = Counter.program_errors,
 };
 
 pub const Counter = struct {
+    /// The program's custom errors — 6000-offset per the Anchor convention.
+    /// This ONE table drives both the entrypoint's return codes (a thrown
+    /// `error.CounterPdaMismatch` returns `Custom(6002)`) and the IDL's
+    /// `errors[]` section (referenced by `program_idl` above).
+    pub const program_errors = &[_]vexor.errors.ErrorCode{
+        .{ .code = 6000, .name = "MissingInstructionTag", .msg = "instruction data was empty" },
+        .{ .code = 6001, .name = "BadInstructionTag", .msg = "unknown instruction discriminant" },
+        .{ .code = 6002, .name = "CounterPdaMismatch", .msg = "counter is not the PDA for this authority" },
+        .{ .code = 6003, .name = "CounterAccountTooSmall", .msg = "counter account data is undersized" },
+    };
+
     pub fn process(ctx: *const vexor.Context) !void {
         if (ctx.data.len == 0) return error.MissingInstructionTag;
         const tag = vexor.borsh.deserialize(Tag, ctx.data[0..1]) catch return error.BadInstructionTag;

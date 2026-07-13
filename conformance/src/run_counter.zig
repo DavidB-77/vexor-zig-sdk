@@ -27,6 +27,15 @@ const PROGRAM_ID = [_]u8{ 175, 116, 242, 142, 81, 228, 189, 19, 174, 98, 231, 22
 // (HTWBG1zurxc4AFVyGA1LQeo8kWTNs6EGWBwNkTVkL3JG)
 const COUNTER_PDA = [_]u8{ 244, 133, 21, 14, 230, 42, 223, 198, 200, 217, 209, 251, 210, 244, 110, 244, 198, 105, 211, 60, 227, 223, 18, 77, 78, 161, 86, 184, 107, 41, 85, 89 };
 
+// The exact compute units zbpf charges for this increment — the checked-in
+// anchor (stable at 1776 since Phase B, unchanged by the Phase-C return-code
+// model). A CI gate fails the build if the SDK or VM ever drifts off it.
+const EXPECTED_CU: u64 = 1776;
+
+// Native builtin return code for MissingRequiredSignature: 8 << 32 (see
+// vexor-sdk/src/errors.zig — the Phase-C return-code model, MUST-FIX #4).
+const MISSING_REQUIRED_SIGNATURES: u64 = 8 << 32;
+
 pub fn main() !void {
     const alloc = std.heap.page_allocator;
 
@@ -90,5 +99,35 @@ pub fn main() !void {
     if (result.mutations.len == 0) return error.NoMutation;
     const new_count = std.mem.readInt(u64, result.mutations[0].data[0..8], .little);
     if (new_count != 5) return error.WrongCount;
+    if (result.consumed_cu != EXPECTED_CU) {
+        p("CU DRIFT: expected {d}, got {d}\n", .{ EXPECTED_CU, result.consumed_cu });
+        return error.ComputeUnitDrift;
+    }
     p("CONFORMANCE OK: counter 0 -> {d}, exact CU = {d}\n", .{ new_count, result.consumed_cu });
+
+    // NEGATIVE PATH through the real VM: the same instruction with the
+    // authority NOT signing must be rejected by the comptime schema, and the
+    // program must return the NATIVE builtin code for MissingRequiredSignature
+    // (8 << 32) — not the Phase-B flat 1 a client would mis-decode as
+    // Custom(1). This proves the Phase-C return-code model end-to-end.
+    var counter_data2 = [_]u8{0} ** 8;
+    var accounts2 = accounts;
+    accounts2[0].is_signer = false; // strip the signature
+    accounts2[1].data = &counter_data2;
+    var result2 = try zbpf.run(alloc, .{
+        .program_id = PROGRAM_ID,
+        .elf_bytes = elf_bytes,
+        .ix_data = &ix_data,
+        .accounts = &accounts2,
+        .compute_budget = zbpf.DEFAULT_COMPUTE_BUDGET,
+        .slot = 0,
+    });
+    defer result2.deinit();
+    p("negative: unsigned authority -> return_code = {d}\n", .{result2.return_code});
+    if (result2.success()) return error.NegativeCaseSucceeded;
+    if (result2.return_code != MISSING_REQUIRED_SIGNATURES) {
+        p("RETURN-CODE DRIFT: expected {d} (8<<32), got {d}\n", .{ MISSING_REQUIRED_SIGNATURES, result2.return_code });
+        return error.ReturnCodeDrift;
+    }
+    p("CONFORMANCE OK: missing signer -> native builtin code 8<<32\n", .{});
 }

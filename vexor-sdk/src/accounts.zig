@@ -49,6 +49,16 @@ pub const Error = error{
     AccountDiscriminatorMismatch,
 };
 
+/// One PDA seed element, for declaring how an account's address is derived.
+/// Mirrors the Anchor-0.30 IDL `pda.seeds` node kinds (`const` / `account`).
+pub const Seed = union(enum) {
+    /// A constant byte string (e.g. the literal `"counter"`).
+    literal: []const u8,
+    /// The 32-byte key of another account in the SAME schema, referenced by
+    /// its schema field name (e.g. `"authority"`).
+    account: []const u8,
+};
+
 /// Declarative per-account constraints. All are optional; an unset field emits
 /// no check. Constant-valued constraints (`address`, `owner`) are folded at
 /// comptime.
@@ -66,6 +76,14 @@ pub const Constraint = struct {
     /// Require the account's data to start with exactly these bytes
     /// (Anchor-style 8-byte account discriminator, or any prefix tag).
     discriminator: ?[]const u8 = null,
+    /// DECLARATIVE PDA derivation: the ordered seeds this account's address is
+    /// derived from. Phase C: comptime METADATA only — `parse` does NOT enforce
+    /// it (zero runtime code; the runtime substitution guard remains the
+    /// handler's `pda.deriveAndVerify` call). It is the single source `idl.zig`
+    /// walks to emit the IDL's `pda.seeds` nodes, so clients can auto-derive
+    /// the address. Phase D (per the framework study) turns this into an
+    /// enforced `seeds`+`bump` constraint that subsumes `deriveAndVerify`.
+    pda_seeds: ?[]const Seed = null,
 };
 
 /// One named entry in an accounts schema.
@@ -477,6 +495,22 @@ test "accounts: mixed constrained + unconstrained — only the constrained field
     });
     const ctx = ctxWith(&.{ mkAccount(&signer), mkAccount(&whatever) });
     _ = try Schema.parse(&ctx);
+}
+
+// --- pda_seeds: declarative only (Phase C) ----------------------------------
+
+test "accounts: pda_seeds is comptime metadata only — parse emits no runtime check" {
+    var d = mkData(.{ .id = PublicKey.from(.{0xAA} ** 32) });
+    const Schema = Accounts(&.{.{ .name = "thing", .constraint = .{ .pda_seeds = &.{
+        .{ .literal = "thing" },
+    } } }});
+    // The account is NOT the PDA for these seeds — parse must still succeed,
+    // proving the declaration adds zero validation in Phase C (the runtime
+    // guard remains the handler's pda.deriveAndVerify; Phase D enforces here).
+    const ctx = ctxWith(&.{mkAccount(&d)});
+    _ = try Schema.parse(&ctx);
+    // The metadata is retained on the type for the IDL emitter to walk.
+    try testing.expect(Schema.account_schema[0].constraint.pda_seeds != null);
 }
 
 // --- arity -----------------------------------------------------------------

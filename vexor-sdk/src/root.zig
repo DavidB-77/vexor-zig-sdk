@@ -8,8 +8,12 @@
 //!   * `accounts` — comptime `Accounts(schema)` validation (the Anchor-parity
 //!     moat: signer/owner/address/discriminator checks generated at compile
 //!     time, zero runtime overhead beyond the essential branches).
+//!   * `idl` — comptime Anchor-0.30 IDL emission from the program's own
+//!     manifest (Phase C; single source of truth — the program IS the IDL).
 //!   * `entrypoint` — `run(input, Program)` wrapper hiding input-region parse,
 //!     typed dispatch, and error->status-code mapping.
+//!   * `errors` — the Solana-native return-code model (builtin `code << 32`,
+//!     6000-offset `Custom` program errors; replaces the Phase-B flat `1`).
 //!   * `borsh` — comptime-derived Borsh (de)serialization for instruction data
 //!     and simple account layouts, without the `std.fmt` bigint stack trap.
 //!   * `pda` — ergonomic PDA find/create + `deriveAndVerify` runtime guard.
@@ -25,6 +29,7 @@ pub const sol = @import("solana_program_sdk");
 
 pub const accounts = @import("accounts.zig");
 pub const idl = @import("idl.zig");
+pub const errors = @import("errors.zig");
 pub const entrypoint = @import("entrypoint.zig");
 pub const borsh = @import("borsh.zig");
 pub const pda = @import("pda.zig");

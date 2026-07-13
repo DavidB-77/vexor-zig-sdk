@@ -1,19 +1,22 @@
 {
-  "version":"0.1.0",
-  "name":"counter",
   "address":"Coun1er1111111111111111111111111111111111111",
-  "metadata":{"origin":"vexor-sdk","spec":"anchor-compatible+0.30-discriminators","instructionDiscriminator":"u8-enum-tag","accountDiscriminator":"explicit-ascii-tag"},
+  "metadata":{"name":"counter","version":"0.1.0","spec":"0.1.0","description":""},
   "instructions":[
-    {"name":"increment","discriminant":{"type":"u8","value":0},"discriminator":[0],"accounts":[{"name":"authority","isMut":false,"isSigner":true},{"name":"counter","isMut":true,"isSigner":false,"pda":{"seeds":[{"kind":"const","value":[99,111,117,110,116,101,114]},{"kind":"account","path":"authority"}]}}],"args":[{"name":"amount","type":"u64"}]},
-    {"name":"fund","discriminant":{"type":"u8","value":1},"discriminator":[1],"accounts":[{"name":"authority","isMut":true,"isSigner":true},{"name":"counter","isMut":true,"isSigner":false}],"args":[{"name":"lamports","type":"u64"}]}
+    {"name":"increment","discriminator":[0],"accounts":[{"name":"authority","writable":false,"signer":true},{"name":"counter","writable":true,"signer":false,"pda":{"seeds":[{"kind":"const","value":[99,111,117,110,116,101,114]},{"kind":"account","path":"authority"}]}}],"args":[{"name":"amount","type":"u64"}]},
+    {"name":"fund","discriminator":[1],"accounts":[{"name":"authority","writable":true,"signer":true},{"name":"counter","writable":true,"signer":false}],"args":[{"name":"lamports","type":"u64"}]}
   ],
   "accounts":[
-    {"name":"CounterState","discriminator":[],"type":{"kind":"struct","fields":[{"name":"count","type":"u64"}]}}
+    {"name":"CounterState","discriminator":[]}
   ],
+  "types":[
+    {"name":"CounterState","type":{"kind":"struct","fields":[{"name":"count","type":"u64"}]}}
+  ],
+  "events":[],
   "errors":[
-    {"code":0,"name":"MissingInstructionTag","msg":"instruction data was empty"},
-    {"code":1,"name":"BadInstructionTag","msg":"unknown instruction discriminant"},
-    {"code":2,"name":"CounterPdaMismatch","msg":"counter is not the PDA for this authority"},
-    {"code":3,"name":"CounterAccountTooSmall","msg":"counter account data is undersized"}
-  ]
+    {"code":6000,"name":"MissingInstructionTag","msg":"instruction data was empty"},
+    {"code":6001,"name":"BadInstructionTag","msg":"unknown instruction discriminant"},
+    {"code":6002,"name":"CounterPdaMismatch","msg":"counter is not the PDA for this authority"},
+    {"code":6003,"name":"CounterAccountTooSmall","msg":"counter account data is undersized"}
+  ],
+  "constants":[]
 }

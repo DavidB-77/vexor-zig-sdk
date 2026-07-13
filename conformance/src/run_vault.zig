@@ -32,7 +32,10 @@ const VAULT_DISCRIMINATOR = "VAULTV01";
 
 // The exact compute units zbpf charges for this deposit — the checked-in anchor.
 // A CI gate fails the build if the SDK or VM ever drifts off this number.
-const EXPECTED_CU: u64 = 1792;
+// History: 1792 (Phase B) -> 1793 (Phase C return-code model, MUST-FIX #4: the
+// entrypoint's error block grew, shifting branch layout so the happy path
+// executes one extra jump; counter stayed at 1776). Semantics unchanged.
+const EXPECTED_CU: u64 = 1793;
 
 pub fn main() !void {
     const alloc = std.heap.page_allocator;

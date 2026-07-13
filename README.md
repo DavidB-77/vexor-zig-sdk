@@ -253,7 +253,8 @@ requires a signer, an account is passed **without** its signature, and `parse` r
 one row of an **exhaustive comptime-safety matrix** — every constraint above has both a
 positive (valid account passes) and a negative (violation → the *exact* mapped error) test,
 plus constraint combinations, multi-account schemas, and the zero-branch guarantee for
-unconstrained accounts. `vexor-sdk`'s host test suite is **58/58 passing**; the full
+unconstrained accounts. `vexor-sdk`'s host test suite was **58/58 passing** at the end of
+Phase B (**79/79** after Phase C added the IDL/errors layers); the full
 breakdown and the matrix table are in [`TESTING.md`](./TESTING.md).
 
 ### The example programs: `examples/counter/` and `examples/vault/`
@@ -295,16 +296,16 @@ consumed_cu  = 1776 (exact)
 CONFORMANCE OK: counter 0 -> 5, exact CU = 1776
 === vexor-sdk vault.so through zbpf (Vexor VM) ===
 success      = true
-consumed_cu  = 1792 (exact)
+consumed_cu  = 1793 (exact)
   log: vault.balance=7
   mutated 58.. new_state = 86 65 85 76 84 86 48 49 7 0 0 0 0 0 0 0   # "VAULTV01" + balance=7
-CONFORMANCE OK: vault balance 0 -> 7, exact CU = 1792
+CONFORMANCE OK: vault balance 0 -> 7, exact CU = 1793
 ```
 
 | Program | Instruction | Result | **Exact CU anchor** |
 |---|---|---|---:|
 | `counter` | `increment(5)` | count `0 → 5` | **1776** |
-| `vault` | `deposit(7)` | balance `0 → 7`, `"VAULTV01"` tag preserved | **1792** |
+| `vault` | `deposit(7)` | balance `0 → 7`, `"VAULTV01"` tag preserved | **1793** |
 
 r0 = 0 in both, the PDA account is mutated as expected, the `fmt.logKv` lines prove the
 stack-safe formatter runs on-chain via `sol_log_`, and the VM reports an **exact** CU charge
@@ -337,108 +338,168 @@ conformance, now a real passing run rather than "two artifacts that agree"). Sti
 
 Phase B made a `vexor-sdk` program *safe*. **Phase C makes it *callable*** — it
 closes roadmap gap **#3**, the single biggest adoption blocker for any
-alternative-language Solana SDK. A JS/TS (`@solana/web3.js`), Rust, or
-wallet/explorer client cannot encode instructions for a program it did not
+alternative-language Solana SDK. A JS/TS (`@solana/web3.js` / Solana Kit), Rust,
+or wallet/explorer client cannot encode instructions for a program it did not
 compile unless the program ships a machine-readable interface. Anchor emits a
 JSON *IDL* from its Rust types; [Codama](https://github.com/codama-idl/codama)
 fans that IDL out into typed clients in many languages. **Most alternative SDKs
-die at exactly this gap.** Phase C is the on-ramp: emit a Codama/Anchor-shaped
-IDL so adopters keep their existing TS clients.
+die at exactly this gap.** Phase C emits the **Anchor 0.30+ IDL shape**
+(`metadata.spec = "0.1.0"`) — the modern interop lingua franca — and
+deliberately does NOT emit the legacy pre-0.30 shape (a dead end). Phase C was
+built against the framework-compatibility study
+(`vexor-research/design-docs/ZIG-SDK-FRAMEWORK-COMPATIBILITY-AND-DIFFERENTIATION-2026-07-13.md`)
+and implements its MUST-FIX list, including **two real wire-contract bugs found
+by the study and fixed here** (below).
 
 ### The program is its own IDL (single source of truth)
 
 Everything Anchor derives from proc-macros, `vexor-sdk` derives from **`comptime`**.
 A program declares one manifest — `pub const program_idl: vexor.idl.Idl` — that
-references the **same** dispatch inputs it already uses: the `Tag` enum values,
-the `Args` Borsh structs, the `Accounts(schema)` validators, the program id, and
-the PDA seeds. [`vexor-sdk/src/idl.zig`](./vexor-sdk/src/idl.zig) then **walks
-that manifest entirely at comptime** — `@typeInfo` over the arg structs and over
-the schema each `Accounts(schema)` now retains as `account_schema` — and prints
-the JSON. Because every field comes from the real dispatch inputs, the IDL cannot
-silently drift from behavior, and a validation pass proves it (below).
+references the **same** dispatch inputs it already uses: the discriminator bytes
+its dispatch checks, the `Args` Borsh structs, the `Accounts(schema)` validators
+(whose retained `account_schema` supplies account names, `writable`/`signer`
+flags, AND the declared PDA seeds), and the `program_errors` table its entrypoint
+returns. [`vexor-sdk/src/idl.zig`](./vexor-sdk/src/idl.zig) **walks that manifest
+entirely at comptime** and prints the JSON. Because every field comes from the
+real dispatch inputs — and PDA seeds live *in the schema constraint*
+(`pda_seeds`), never in a second hand-written description — the IDL cannot
+silently drift from behavior, and a validation pass proves it (below). This is
+the structural win over Anchor's lossy macro re-parse (the anchor #3947 seed-loss
+failure class cannot happen here).
 
 `zig build idl` (repo root, vanilla 0.15.2) regenerates and validates both
 example IDLs:
 
 ```bash
 $ /home/davidb/zig-0.15.2/zig build idl
-idlgen: wrote examples/counter/idl.json (1379 bytes), validated 2 instruction(s) against source
-idlgen: wrote examples/vault/idl.json   (1382 bytes), validated 2 instruction(s) against source
+idlgen: wrote examples/counter/idl.json (1268 bytes), validated 2 instruction(s) against source
+idlgen: wrote examples/vault/idl.json   (1269 bytes), validated 2 instruction(s) against source
 ```
 
-The emitted [`examples/counter/idl.json`](./examples/counter/idl.json):
+The emitted [`examples/counter/idl.json`](./examples/counter/idl.json) — the
+Anchor-0.30 shape: top-level `address` + `metadata{name,version,spec,description}`,
+`accounts[]` as `{name, discriminator}` with layouts in `types[]`, `pubkey`
+lowercase, and explicit `discriminator` byte arrays throughout:
 
 ```json
 {
-  "version":"0.1.0",
-  "name":"counter",
   "address":"Coun1er1111111111111111111111111111111111111",
-  "metadata":{"origin":"vexor-sdk","spec":"anchor-compatible+0.30-discriminators","instructionDiscriminator":"u8-enum-tag","accountDiscriminator":"explicit-ascii-tag"},
+  "metadata":{"name":"counter","version":"0.1.0","spec":"0.1.0","description":""},
   "instructions":[
-    {"name":"increment","discriminant":{"type":"u8","value":0},"discriminator":[0],"accounts":[{"name":"authority","isMut":false,"isSigner":true},{"name":"counter","isMut":true,"isSigner":false,"pda":{"seeds":[{"kind":"const","value":[99,111,117,110,116,101,114]},{"kind":"account","path":"authority"}]}}],"args":[{"name":"amount","type":"u64"}]},
-    {"name":"fund","discriminant":{"type":"u8","value":1},"discriminator":[1],"accounts":[{"name":"authority","isMut":true,"isSigner":true},{"name":"counter","isMut":true,"isSigner":false}],"args":[{"name":"lamports","type":"u64"}]}
+    {"name":"increment","discriminator":[0],"accounts":[{"name":"authority","writable":false,"signer":true},{"name":"counter","writable":true,"signer":false,"pda":{"seeds":[{"kind":"const","value":[99,111,117,110,116,101,114]},{"kind":"account","path":"authority"}]}}],"args":[{"name":"amount","type":"u64"}]},
+    {"name":"fund","discriminator":[1],"accounts":[{"name":"authority","writable":true,"signer":true},{"name":"counter","writable":true,"signer":false}],"args":[{"name":"lamports","type":"u64"}]}
   ],
   "accounts":[
-    {"name":"CounterState","discriminator":[],"type":{"kind":"struct","fields":[{"name":"count","type":"u64"}]}}
+    {"name":"CounterState","discriminator":[]}
   ],
-  "errors":[ ... ]
+  "types":[
+    {"name":"CounterState","type":{"kind":"struct","fields":[{"name":"count","type":"u64"}]}}
+  ],
+  "events":[],
+  "errors":[
+    {"code":6000,"name":"MissingInstructionTag","msg":"instruction data was empty"},
+    {"code":6001,"name":"BadInstructionTag","msg":"unknown instruction discriminant"},
+    {"code":6002,"name":"CounterPdaMismatch","msg":"counter is not the PDA for this authority"},
+    {"code":6003,"name":"CounterAccountTooSmall","msg":"counter account data is undersized"}
+  ],
+  "constants":[]
 }
 ```
 
-### The discriminator convention (an honest deviation from Anchor)
+### The discriminator policy (two modes, one iron rule)
 
-This is the one place `vexor-sdk` deliberately diverges from Anchor, and the IDL
-documents it in `metadata` rather than hiding it:
+In 0.30+ IDLs the discriminator is **data, not implied** — a byte array on every
+instruction and account, legal at any non-zero length (Anchor v1.x itself now
+supports custom variable-length discriminators). The iron rule: **the IDL
+publishes the ACTUAL bytes the on-chain code checks.**
 
-| | Anchor | **vexor-sdk (emitted verbatim in the IDL)** |
-|---|---|---|
-| **Instruction discriminator** | `sha256("global:<ix>")[0..8]` (8 bytes) | a **1-byte `enum(u8)` tag** — the byte the program's `switch` dispatches on (`increment = 0`) |
-| **Account discriminator** | `sha256("account:<Type>")[0..8]` (8 bytes) | an **explicit ASCII tag** in the data prefix (`"VAULTV01"` → `[86,65,85,76,84,86,48,49]`), or empty for an untagged account (`counter`) |
+| Mode | Instruction disc | Account disc | Who decodes it |
+|---|---|---|---|
+| **Anchor-sighash (recommended default for new programs)** | `sha256("global:<snake_ix>")[0..8]` via `idl.anchorInstructionDiscriminator(...)` | `sha256("account:<Ident>")[0..8]` via `idl.anchorAccountDiscriminator(...)` | everything, incl. legacy tooling that guesses the sighash convention |
+| **Custom-tag (what the examples use)** | the 1-byte `enum(u8)` tag dispatch switches on (`increment = 0` → `[0]`) | an explicit ASCII tag (`"VAULTV01"` → `[86,65,85,76,84,86,48,49]`), or empty if untagged (`counter`) | IDL-driven clients — modern Anchor TS and Codama both honor the IDL's explicit bytes and do NOT recompute a sighash |
 
-The IDL reports the **real** bytes in an Anchor-0.30-style `discriminator` array,
-so a Codama or hand-rolled client that reads the array encodes correctly. An
-Anchor client that *assumes* the sha256 scheme would mis-encode against a
-vexor-sdk program — which is exactly why the convention is surfaced explicitly.
-This is a natural fit for programs with custom discriminators, and it keeps the
-1-byte instruction tag the examples (and the CU anchors) already use.
+The sighash helpers are comptime and KAT-tested against verified Anchor vectors
+(`"global:initialize"` → `[175,175,109,31,13,152,155,237]`). Whichever mode, the
+manifest declares the bytes **from the same constant the runtime checks**
+(`&.{@intFromEnum(Tag.increment)}`) — one policy, three consumers (dispatch
+check, account writer, IDL). Custom-tag caveat: legacy tooling that *guesses*
+the sighash convention cannot decode a custom-tag program; clients must be
+generated from this IDL. (Also note `increment`'s tag is the single byte `0` —
+honest, but all-zero; new programs should prefer sighash mode or a non-zero tag.)
+
+### Two real bugs found by the framework study — fixed in this phase
+
+1. **Borsh enum width.** The Borsh spec (and borsh-rs, hence Anchor) serializes
+   an enum as a **1-byte ordinal ALWAYS**; `borsh.zig` previously encoded the
+   Zig tag-type width (`enum(u32)` → 4 bytes — not Borsh). Fixed: `enum(u8)`
+   encodes as exactly 1 byte, and any wider tag is a **`@compileError`** — loud,
+   never a silent mis-encode. (The examples always used `enum(u8)`, so nothing
+   on-chain changed.) Regression-tested.
+2. **Return-code encoding.** The entrypoint returned a flat `1` on any error,
+   which clients decode as a bogus `Custom(1)`. Fixed with the native model
+   ([`vexor-sdk/src/errors.zig`](./vexor-sdk/src/errors.zig), codes verified
+   against `solana-program-error` v3.0.1): SDK constraint errors → the matching
+   **builtin `(code) << 32`** (`MissingRequiredSignature` → `8<<32`,
+   `NotEnoughAccountKeys` → `11<<32`, `InvalidAccountOwner` → `23<<32`, ...);
+   program errors → **6000-offset `Custom(n)`** in the low 32 bits (`Custom(0)`
+   → `1<<32`), declared once as `pub const program_errors` on the Program type —
+   the SAME table the IDL's `errors[]` publishes. Proven end-to-end through the
+   real VM: the conformance suite now runs a **negative case** (unsigned
+   authority) and asserts `r0 == 8<<32` through zbpf.
 
 ### Type mapping, and the one subtlety
 
 Zig types map to IDL type tokens at comptime: `u8..u128`/`i8..i128`, `bool`,
-`PublicKey → "publicKey"`, nested `struct → {"defined":"Name"}`, and fixed arrays
-`[N]T → {"array":[<T>,N]}`. **`[N]u8` maps to an `array`, not Anchor's `"bytes"`**
-— on purpose: `"bytes"` is a Borsh `Vec<u8>` (4-byte length prefix + data), while
-a Zig `[N]u8` is a *fixed*, unprefixed N-byte array, so emitting `"bytes"` would
-tell a client to length-prefix and corrupt the layout. Any type the SDK's Borsh
-layer cannot encode raises a `@compileError` naming the type — unsupported types
-are **loud, never silently skipped**.
+`PublicKey → "pubkey"` (lowercase — 0.30 renamed it), `enum(u8) → "u8"`, nested
+`struct → {"defined":{"name":"Foo"}}`, and fixed arrays `[N]T → {"array":[<T>,N]}`.
+**`[N]u8` maps to an `array`, not the IDL `"bytes"` type** — on purpose:
+`"bytes"` is a Borsh `Vec<u8>` (4-byte length prefix + data), while a Zig `[N]u8`
+is a *fixed*, unprefixed N-byte array, so emitting `"bytes"` would tell a client
+to length-prefix and corrupt the layout. Any type the SDK's Borsh layer cannot
+encode raises a `@compileError` naming the type — unsupported types are **loud,
+never silently skipped**. Field order = Borsh order = Zig declaration order.
 
 ### Proving interop (the whole point)
 
 Three independent checks tie the IDL to real behavior:
 
-1. **9 host unit tests** (`idl.zig`, under `zig build test`) emit a representative
+1. **12 host unit tests** (`idl.zig`, under `zig build test`) emit a representative
    program, parse it back with the real `std.json`, and assert every field
-   against the source: `discriminator[0]` == the enum tag, `isSigner`/`isMut` ==
-   the comptime `account_schema`, arg names/types == the Borsh struct (full
-   primitive coverage + the `[N]u8`→array rule), PDA seeds, and the ASCII account
-   discriminator bytes.
+   against the source: the 0.30 shape markers (spec, no legacy keys),
+   `discriminator` == the dispatch bytes, `writable`/`signer` == the comptime
+   `account_schema`, PDA seeds == the schema's `pda_seeds`, arg names/types ==
+   the Borsh struct (full primitive coverage + the `[N]u8`→array rule),
+   `accounts[]`/`types[]` split, 6000-offset errors, and the sighash KATs.
 2. **`zig build idl` is itself a gate** — [`tools/idlgen.zig`](./tools/idlgen.zig)
    re-parses the JSON it writes for each **real** example and fails the build on
-   any mismatch against that program's dispatch inputs. A program whose IDL would
-   lie cannot produce an `idl.json`.
+   any mismatch against that program's dispatch inputs (including the Codama
+   structural rule that every `accounts[]` entry has a `types[]` node). A program
+   whose IDL would lie cannot produce an `idl.json`.
 3. **A `node` smoke** ([`tools/idl_smoke.mjs`](./tools/idl_smoke.mjs), built-in
    JSON only, installs nothing) parses both IDLs from the *client's* side and
-   asserts the fields a TS client needs to encode an instruction.
+   asserts the 0.30 fields a TS client needs to encode an instruction.
 
-### What Phase C does not (yet) do
+### What Phase C does not (yet) do — Phase C.2 / D queue
 
-The IDL covers the SDK's current fixed-size Borsh surface. Not yet: `Vec`/`Option`/
-`String` arg/field types (blocked on the same Phase-C Borsh heap work), enum arg
-types as `defined` variants, an Anchor-0.30 full-`instructions`-hash mode, and a
-generated TS/Rust client checked into the repo (the IDL is Codama-*consumable*,
-but running Codama and shipping the output is Phase-D). These are called out so
-the emitted IDL's scope is not overstated.
+Called out so the emitted IDL's scope is not overstated:
+
+- **Codama consumption is NOT yet gated.** The IDL is Anchor-0.30-*shaped*, but
+  no Codama toolchain runs in this repo (no npm installs on the build box, and
+  Codama is a fast-moving target — `codama@1.9.x` at the time of writing). The
+  planned Phase-D acceptance gate: pipe `idl.json` through
+  `@codama/nodes-from-anchor` `rootNodeFromAnchor()` → `renderers-js` in CI and
+  decode a real account with the generated client. Until that gate exists, treat
+  "a Codama client can consume this" as *designed-for, not proven*.
+- **Variable-length Borsh** (`Vec`/`Option`/`String`/data-enums with exact
+  prefix widths) — the biggest remaining wire gap; today these `@compileError`.
+- **Events** (`events[]` is emitted empty; the self-CPI / `set_return_data`
+  event path is queued).
+- **Enum args as `defined` IDL types** with variants (today `enum(u8)` maps to
+  `"u8"` on the wire, which is layout-correct but loses variant names).
+- **Schema-enforced PDA seeds**: `pda_seeds` is declarative metadata in Phase C
+  (the runtime guard is still the handler's `deriveAndVerify`); Phase D turns it
+  into an enforced `seeds`+`bump` constraint that subsumes the manual call.
+- A generated TS/Rust client checked into the repo.
 
 ---
 
@@ -448,7 +509,8 @@ Two independent gates guard the repo — full details in [`TESTING.md`](./TESTIN
 mechanics in [`BUILDING.md`](./BUILDING.md):
 
 - **Host unit tests** — `zig build test` in [`vexor-sdk/`](./vexor-sdk) (vanilla Zig 0.15.2)
-  is the **canonical host-test entry point**: **58/58 passing**. Coverage: the exhaustive
+  is the **canonical host-test entry point**: **79/79 passing** (also runnable from the repo
+  root). Coverage: the exhaustive
   comptime-safety matrix (each of the six constraints × positive-pass + negative-exact-error,
   plus combinations, multi-account, and the zero-branch guarantee), Borsh round-trip of every
   supported type + the full malformed→error surface, PDA find/create/deriveAndVerify +
@@ -456,11 +518,13 @@ mechanics in [`BUILDING.md`](./BUILDING.md):
   and the `entrypoint` error→status mapping driven against a hand-built input region.
 - **Dual-oracle conformance** — `zig build conformance` in [`conformance/`](./conformance)
   runs every example `.so` through `zbpf` (Vexor's VM), asserting result + mutation + an
-  **exact CU anchor** (`counter = 1776`, `vault = 1792`). Any drift fails the build.
+  **exact CU anchor** (`counter = 1776`, `vault = 1793`) — plus a NEGATIVE run (unsigned
+  authority) asserting the native builtin return code `8<<32` through the VM. Any drift
+  fails the build. (Vault CU history: 1792 Phase B -> 1793 Phase C return-code model.)
 
 | Layer | Command | Compiler | Gate |
 |---|---|---|---|
-| Host unit tests | `cd vexor-sdk && zig build test` | vanilla 0.15.2 | 58/58 tests |
+| Host unit tests | `cd vexor-sdk && zig build test` | vanilla 0.15.2 | 79/79 tests |
 | Conformance | `cd conformance && zig build conformance` | vanilla 0.15.2 + zbpf | r0 + mutation + exact CU |
 
 ---
@@ -560,7 +624,8 @@ zig-solana-sdk-spike/
 │   └── idl_smoke.mjs            — node (built-in JSON) client-side IDL smoke, installs nothing
 ├── vexor-sdk/                   — Phase B: the ergonomic + comptime-safety SDK layer
 │   ├── src/accounts.zig         — comptime Accounts(schema) validation (the headline); retains account_schema for the IDL
-│   ├── src/idl.zig              — Phase C: comptime IDL emission from a program's manifest
+│   ├── src/idl.zig              — Phase C: comptime Anchor-0.30 IDL emission from a program's manifest
+│   ├── src/errors.zig           — Phase C: Solana-native return-code model (builtin <<32 + 6000-offset Custom)
 │   ├── src/reify_type.zig       — struct reification via @Type (vanilla 0.15.2)
 │   ├── src/reify_struct.zig     — struct reification via @Struct (0.16 solana-zig)
 │   ├── src/entrypoint.zig       — run(input, Program) wrapper
@@ -568,7 +633,7 @@ zig-solana-sdk-spike/
 │   ├── src/pda.zig              — PDA find/create + deriveAndVerify guard
 │   ├── src/cpi.zig              — typed invoke/invokeSigned + systemTransfer
 │   ├── src/fmt.zig              — sBPF-stack-safe integer logging
-│   └── build.zig(.zon)          — module + `zig build test` (67/67 host tests); selects the reify file by compiler version
+│   └── build.zig(.zon)          — module + `zig build test` (79/79 host tests); selects the reify file by compiler version
 ├── examples/counter/            — Phase B: real program (signer/owner/PDA/CPI); Phase C: program_idl manifest
 │   ├── idl.json                 — Phase C: emitted IDL (checked in)
 │   └── zig-out/lib/counter.so   — built sBPF object (EM_SBF), kept for reference/conformance
@@ -576,8 +641,8 @@ zig-solana-sdk-spike/
 │   ├── idl.json                 — Phase C: emitted IDL (checked in; ASCII "VAULTV01" account discriminator)
 │   └── zig-out/lib/vault.so     — built sBPF object (EM_SBF)
 ├── conformance/                 — Phase B: runs each example .so through zbpf (Vexor's VM)
-│   ├── src/run_counter.zig      — `zig build run-counter` -> r0/logs/mutations/exact CU 1776
-│   ├── src/run_vault.zig        — `zig build run-vault`   -> r0/logs/mutations/exact CU 1792
+│   ├── src/run_counter.zig      — `zig build run-counter` -> r0/logs/mutations/exact CU 1776 + negative-path return-code check
+│   ├── src/run_vault.zig        — `zig build run-vault`   -> r0/logs/mutations/exact CU 1793
 │   ├── counter.so               — the counter fixture the runner loads
 │   └── vault.so                 — the vault fixture the runner loads
 ├── hello/                       — minimal working Zig Solana program (Phase A)
@@ -621,12 +686,14 @@ Phase B–E "100% production" bar from the broader exploration doc):
 
 3. **IDL generation + client parity — make-or-break, Phase C. ✅ BUILT (this update).**
    A comptime IDL emitter ([`vexor-sdk/src/idl.zig`](./vexor-sdk/src/idl.zig)) now walks a
-   program's manifest and emits a Codama/Anchor-shaped JSON IDL (`zig build idl`), so JS/TS
+   program's manifest and emits an Anchor-0.30-shaped JSON IDL (`zig build idl`), so JS/TS
    (`@solana/web3.js`) clients, wallets, and explorers can call a Zig-built program without
    hand-rolled encoding. Zig's comptime turned out to be exactly the structural advantage
    expected — the IDL is generated from the program's own type information, cross-validated
    against its real dispatch. See [Phase C](#phase-c-comptime-idl-generation). Still deferred
-   to later Phase C/D: `Vec`/`Option`/`String` types and shipping a generated TS/Rust client.
+   to later Phase C.2/D: `Vec`/`Option`/`String` types, a **Codama consumption gate**
+   (`rootNodeFromAnchor()` → rendered client in CI — until then Codama compat is
+   designed-for, not proven), and shipping a generated TS/Rust client.
 
 4. **Test/conformance harness + dual-oracle wiring.** The upstream SDK ships a
    `program-test/` directory that shells out to Rust's `solana-program-test`. The

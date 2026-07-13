@@ -1,19 +1,22 @@
 {
-  "version":"0.1.0",
-  "name":"vault",
   "address":"Vau1t11111111111111111111111111111111111111",
-  "metadata":{"origin":"vexor-sdk","spec":"anchor-compatible+0.30-discriminators","instructionDiscriminator":"u8-enum-tag","accountDiscriminator":"explicit-ascii-tag"},
+  "metadata":{"name":"vault","version":"0.1.0","spec":"0.1.0","description":""},
   "instructions":[
-    {"name":"deposit","discriminant":{"type":"u8","value":0},"discriminator":[0],"accounts":[{"name":"authority","isMut":true,"isSigner":true},{"name":"vault","isMut":true,"isSigner":false,"pda":{"seeds":[{"kind":"const","value":[118,97,117,108,116]},{"kind":"account","path":"authority"}]}}],"args":[{"name":"amount","type":"u64"}]},
-    {"name":"withdraw","discriminant":{"type":"u8","value":1},"discriminator":[1],"accounts":[{"name":"authority","isMut":true,"isSigner":true},{"name":"recipient","isMut":true,"isSigner":false}],"args":[{"name":"amount","type":"u64"}]}
+    {"name":"deposit","discriminator":[0],"accounts":[{"name":"authority","writable":true,"signer":true},{"name":"vault","writable":true,"signer":false,"pda":{"seeds":[{"kind":"const","value":[118,97,117,108,116]},{"kind":"account","path":"authority"}]}}],"args":[{"name":"amount","type":"u64"}]},
+    {"name":"withdraw","discriminator":[1],"accounts":[{"name":"authority","writable":true,"signer":true},{"name":"recipient","writable":true,"signer":false}],"args":[{"name":"amount","type":"u64"}]}
   ],
   "accounts":[
-    {"name":"VaultState","discriminator":[86,65,85,76,84,86,48,49],"type":{"kind":"struct","fields":[{"name":"balance","type":"u64"}]}}
+    {"name":"VaultState","discriminator":[86,65,85,76,84,86,48,49]}
   ],
+  "types":[
+    {"name":"VaultState","type":{"kind":"struct","fields":[{"name":"balance","type":"u64"}]}}
+  ],
+  "events":[],
   "errors":[
-    {"code":0,"name":"MissingInstructionTag","msg":"instruction data was empty"},
-    {"code":1,"name":"BadInstructionTag","msg":"unknown instruction discriminant"},
-    {"code":2,"name":"VaultPdaMismatch","msg":"vault is not the PDA for this authority"},
-    {"code":3,"name":"VaultAccountTooSmall","msg":"vault account data is undersized"}
-  ]
+    {"code":6000,"name":"MissingInstructionTag","msg":"instruction data was empty"},
+    {"code":6001,"name":"BadInstructionTag","msg":"unknown instruction discriminant"},
+    {"code":6002,"name":"VaultPdaMismatch","msg":"vault is not the PDA for this authority"},
+    {"code":6003,"name":"VaultAccountTooSmall","msg":"vault account data is undersized"}
+  ],
+  "constants":[]
 }

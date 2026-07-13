@@ -56,15 +56,22 @@ pub fn main() !void {
 }
 
 /// Parse the emitted JSON and cross-check it against the comptime truth of the
-/// program (enum tags, `account_schema` constraints, Borsh arg structs).
+/// program: the Anchor-0.30 shape markers, the ACTUAL discriminator bytes the
+/// dispatch checks, the `account_schema` constraints, the Borsh arg structs,
+/// the 6000-offset error table, and the Codama structural requirement that
+/// every `accounts[]` entry has a matching `types[]` node (the bridge throws
+/// `ACCOUNT_TYPE_MISSING` otherwise).
 fn validate(gpa: std.mem.Allocator, json: []const u8) !void {
     const parsed = try std.json.parseFromSlice(std.json.Value, gpa, json, .{});
     defer parsed.deinit();
     const root = parsed.value.object;
 
-    // Top-level identity matches the manifest.
-    try expectStr(root.get("name").?.string, program.program_idl.name);
+    // 0.30 shape: address + metadata{name, spec == "0.1.0"}; no legacy keys.
     try expectStr(root.get("address").?.string, program.program_idl.address);
+    const meta = root.get("metadata").?.object;
+    try expectStr(meta.get("name").?.string, program.program_idl.name);
+    try expectStr(meta.get("spec").?.string, "0.1.0");
+    if (root.get("name") != null or root.get("version") != null) return error.LegacyTopLevelKeys;
 
     const json_ixs = root.get("instructions").?.array;
     if (json_ixs.items.len != program.program_idl.instructions.len) return error.InstructionCountMismatch;
@@ -75,20 +82,24 @@ fn validate(gpa: std.mem.Allocator, json: []const u8) !void {
         // name.
         try expectStr(jix.get("name").?.string, ix.name);
 
-        // discriminator[0] == the enum tag byte the dispatch switches on.
+        // discriminator == the EXACT bytes the dispatch checks (any length).
         const jdisc = jix.get("discriminator").?.array;
-        if (jdisc.items.len != 1) return error.BadDiscriminatorArity;
-        if (jdisc.items[0].integer != @as(i64, ix.discriminant)) return error.DiscriminatorMismatch;
+        if (jdisc.items.len != ix.discriminator.len) return error.DiscriminatorLengthMismatch;
+        for (jdisc.items, 0..) |v, di| {
+            if (v.integer != @as(i64, ix.discriminator[di])) return error.DiscriminatorMismatch;
+        }
 
-        // accounts: isSigner/isMut == the comptime Accounts(schema) constraints.
+        // accounts: 0.30 `writable`/`signer` == the comptime schema constraints.
         const schema = ix.Accounts.account_schema;
         const jaccts = jix.get("accounts").?.array;
         if (jaccts.items.len != schema.len) return error.AccountCountMismatch;
         inline for (schema, 0..) |field, ai| {
             const jacc = jaccts.items[ai].object;
             try expectStr(jacc.get("name").?.string, field.name);
-            if (jacc.get("isSigner").?.bool != field.constraint.is_signer) return error.SignerFlagMismatch;
-            if (jacc.get("isMut").?.bool != field.constraint.is_writable) return error.MutFlagMismatch;
+            if (jacc.get("signer").?.bool != field.constraint.is_signer) return error.SignerFlagMismatch;
+            if (jacc.get("writable").?.bool != field.constraint.is_writable) return error.MutFlagMismatch;
+            // PDA seeds present exactly when the schema declares them.
+            if ((jacc.get("pda") != null) != (field.constraint.pda_seeds != null)) return error.PdaSeedsMismatch;
         }
 
         // args: names match the Borsh struct field order.
@@ -98,6 +109,37 @@ fn validate(gpa: std.mem.Allocator, json: []const u8) !void {
         inline for (arg_fields, 0..) |f, gi| {
             try expectStr(jargs.items[gi].object.get("name").?.string, f.name);
         }
+    }
+
+    // accounts[]: {name, discriminator} with the manifest's exact bytes, and a
+    // matching types[] node per entry (Codama ACCOUNT_TYPE_MISSING guard).
+    const jaccounts = root.get("accounts").?.array;
+    const jtypes = root.get("types").?.array;
+    if (jaccounts.items.len != program.program_idl.accounts.len) return error.AccountTypeCountMismatch;
+    inline for (program.program_idl.accounts, 0..) |at, ai| {
+        const jat = jaccounts.items[ai].object;
+        try expectStr(jat.get("name").?.string, at.name);
+        if (jat.get("type") != null) return error.LegacyInlineAccountLayout;
+        const want_disc: []const u8 = if (at.discriminator) |d| d else &.{};
+        const jd = jat.get("discriminator").?.array;
+        if (jd.items.len != want_disc.len) return error.AccountDiscriminatorLengthMismatch;
+        for (want_disc, 0..) |b, di| {
+            if (jd.items[di].integer != @as(i64, b)) return error.AccountDiscriminatorMismatch;
+        }
+        var has_type = false;
+        for (jtypes.items) |t| {
+            if (std.mem.eql(u8, t.object.get("name").?.string, at.name)) has_type = true;
+        }
+        if (!has_type) return error.AccountTypeMissing;
+    }
+
+    // errors[]: the 6000-offset table, verbatim.
+    const jerrors = root.get("errors").?.array;
+    if (jerrors.items.len != program.program_idl.errors.len) return error.ErrorCountMismatch;
+    inline for (program.program_idl.errors, 0..) |e, ei| {
+        const je = jerrors.items[ei].object;
+        try expectStr(je.get("name").?.string, e.name);
+        if (je.get("code").?.integer != @as(i64, e.code)) return error.ErrorCodeMismatch;
     }
 }
 

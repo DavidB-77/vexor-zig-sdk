@@ -113,7 +113,8 @@ nice -n 19 ionice -c3 taskset -c 28-31 $ZIG build run-vault
 ```
 
 Each runner asserts `r0 == success`, the expected account mutation, **and** a
-checked-in exact compute-unit anchor (`counter = 1776`, `vault = 1792`). A drift
+checked-in exact compute-unit anchor (`counter = 1776`, `vault = 1793`), plus a
+negative-path return-code check (unsigned authority -> `8 << 32`). A drift
 in any of those fails the build — see `TESTING.md`.
 
 ## 5. `zig build idl` — emit + validate the IDLs (vanilla 0.15.2)

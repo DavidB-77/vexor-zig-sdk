@@ -34,11 +34,18 @@ const WithdrawArgs = struct { amount: u64 };
 /// set than counter (adds the discriminator check).
 const DepositAccounts = vexor.accounts.Accounts(&.{
     .{ .name = "authority", .constraint = .{ .is_signer = true, .is_writable = true } },
-    .{ .name = "vault", .constraint = .{
-        .is_writable = true,
-        .owner = program_id,
-        .discriminator = VAULT_DISCRIMINATOR,
-    } },
+    .{
+        .name = "vault",
+        .constraint = .{
+            .is_writable = true,
+            .owner = program_id,
+            .discriminator = VAULT_DISCRIMINATOR,
+            // vault is the PDA ["vault", authority] — declared here so the IDL
+            // emits pda.seeds (clients auto-derive); the runtime check remains the
+            // deriveAndVerify call in deposit() until Phase D enforces it in parse.
+            .pda_seeds = &.{ .{ .literal = "vault" }, .{ .account = "authority" } },
+        },
+    },
 });
 
 /// `withdraw`: authority signs (pays), recipient receives.
@@ -64,18 +71,13 @@ pub const program_idl: vexor.idl.Idl = .{
     .instructions = &.{
         .{
             .name = "deposit",
-            .discriminant = @intFromEnum(Tag.deposit),
+            .discriminator = &.{@intFromEnum(Tag.deposit)},
             .Args = DepositArgs,
             .Accounts = DepositAccounts,
-            // vault is the PDA ["vault", authority] (verified in deposit()).
-            .pdas = &.{.{ .account = "vault", .seeds = &.{
-                .{ .literal = "vault" },
-                .{ .account = "authority" },
-            } }},
         },
         .{
             .name = "withdraw",
-            .discriminant = @intFromEnum(Tag.withdraw),
+            .discriminator = &.{@intFromEnum(Tag.withdraw)},
             .Args = WithdrawArgs,
             .Accounts = WithdrawAccounts,
         },
@@ -83,15 +85,20 @@ pub const program_idl: vexor.idl.Idl = .{
     .accounts = &.{
         .{ .name = "VaultState", .Layout = VaultState, .discriminator = VAULT_DISCRIMINATOR },
     },
-    .errors = &.{
-        .{ .code = 0, .name = "MissingInstructionTag", .msg = "instruction data was empty" },
-        .{ .code = 1, .name = "BadInstructionTag", .msg = "unknown instruction discriminant" },
-        .{ .code = 2, .name = "VaultPdaMismatch", .msg = "vault is not the PDA for this authority" },
-        .{ .code = 3, .name = "VaultAccountTooSmall", .msg = "vault account data is undersized" },
-    },
+    .errors = Vault.program_errors,
 };
 
 pub const Vault = struct {
+    /// The program's custom errors — 6000-offset per the Anchor convention.
+    /// ONE table for both the entrypoint's return codes (a thrown
+    /// `error.VaultPdaMismatch` returns `Custom(6002)`) and the IDL `errors[]`.
+    pub const program_errors = &[_]vexor.errors.ErrorCode{
+        .{ .code = 6000, .name = "MissingInstructionTag", .msg = "instruction data was empty" },
+        .{ .code = 6001, .name = "BadInstructionTag", .msg = "unknown instruction discriminant" },
+        .{ .code = 6002, .name = "VaultPdaMismatch", .msg = "vault is not the PDA for this authority" },
+        .{ .code = 6003, .name = "VaultAccountTooSmall", .msg = "vault account data is undersized" },
+    };
+
     pub fn process(ctx: *const vexor.Context) !void {
         if (ctx.data.len == 0) return error.MissingInstructionTag;
         const tag = vexor.borsh.deserialize(Tag, ctx.data[0..1]) catch return error.BadInstructionTag;
@@ -142,7 +149,7 @@ comptime {
     // counter example for the full rationale). Host IDL generation imports this
     // module as an executable, where the export — and its sbf-gated dispatch —
     // is omitted. The on-chain object is byte-identical, so the vault CU anchor
-    // (1792) is unaffected.
+    // (1793) is unaffected.
     if (builtin.output_mode == .Lib) {
         @export(&entrypointImpl, .{ .name = "entrypoint" });
     }
