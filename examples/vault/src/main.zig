@@ -1,0 +1,93 @@
+//! Vault — a second real vexor-sdk program with a DIFFERENT constraint set than
+//! `counter`, exercising the discriminator guard plus PDA + CPI end to end.
+//!
+//! What it demonstrates that `counter` does not:
+//!   * `discriminator` constraint — the vault account must carry the 8-byte tag
+//!     "VAULTV01" (Anchor-style account-type guard against wrong-type /
+//!     uninitialized accounts), on top of signer/writable/owner.
+//!   * a typed CPI on the `withdraw` path (System-Program transfer).
+//!
+//! Vault account layout (16 bytes): [8-byte discriminator "VAULTV01"][u64 balance LE].
+
+const vexor = @import("vexor_sdk");
+const PublicKey = vexor.PublicKey;
+
+/// This program's id (placeholder; any 32-byte key works for the .so + VM run).
+const program_id = PublicKey.comptimeFromBase58("Vau1t11111111111111111111111111111111111111");
+
+/// The 8-byte account-type discriminator this program stamps on its vault PDA.
+const VAULT_DISCRIMINATOR = "VAULTV01";
+
+const Tag = enum(u8) {
+    /// Add `amount` to the vault balance. Payload: { amount: u64 }.
+    deposit = 0,
+    /// Move `amount` lamports authority -> recipient via a System-Program CPI.
+    withdraw = 1,
+};
+
+const DepositArgs = struct { amount: u64 };
+const WithdrawArgs = struct { amount: u64 };
+
+/// `deposit`: authority signs & pays; vault is program-owned, writable, and
+/// carries the VAULTV01 discriminator (wrong-type guard). Different constraint
+/// set than counter (adds the discriminator check).
+const DepositAccounts = vexor.accounts.Accounts(&.{
+    .{ .name = "authority", .constraint = .{ .is_signer = true, .is_writable = true } },
+    .{ .name = "vault", .constraint = .{
+        .is_writable = true,
+        .owner = program_id,
+        .discriminator = VAULT_DISCRIMINATOR,
+    } },
+});
+
+/// `withdraw`: authority signs (pays), recipient receives.
+const WithdrawAccounts = vexor.accounts.Accounts(&.{
+    .{ .name = "authority", .constraint = .{ .is_signer = true, .is_writable = true } },
+    .{ .name = "recipient", .constraint = .{ .is_writable = true } },
+});
+
+pub const Vault = struct {
+    pub fn process(ctx: *const vexor.Context) !void {
+        if (ctx.data.len == 0) return error.MissingInstructionTag;
+        const tag = vexor.borsh.deserialize(Tag, ctx.data[0..1]) catch return error.BadInstructionTag;
+        const payload = ctx.data[1..];
+        switch (tag) {
+            .deposit => try deposit(ctx, payload),
+            .withdraw => try withdraw(ctx, payload),
+        }
+    }
+
+    fn deposit(ctx: *const vexor.Context, payload: []const u8) !void {
+        const accts = try DepositAccounts.parse(ctx);
+        const args = try vexor.borsh.deserialize(DepositArgs, payload);
+
+        // Runtime substitution guard: vault must be PDA ["vault", authority].
+        _ = vexor.pda.deriveAndVerify(
+            accts.vault.id(),
+            .{ "vault", &accts.authority.id().bytes },
+            program_id,
+        ) catch return error.VaultPdaMismatch;
+
+        const data = accts.vault.data();
+        if (data.len < 16) return error.VaultAccountTooSmall;
+
+        // Balance lives immediately after the 8-byte discriminator.
+        var balance = try vexor.borsh.deserialize(u64, data[8..16]);
+        balance +%= args.amount;
+        _ = try vexor.borsh.serialize(u64, balance, data[8..16]);
+
+        vexor.fmt.logKv("vault.balance", balance);
+    }
+
+    fn withdraw(ctx: *const vexor.Context, payload: []const u8) !void {
+        const accts = try WithdrawAccounts.parse(ctx);
+        const args = try vexor.borsh.deserialize(WithdrawArgs, payload);
+        // Typed System-Program transfer CPI (authority -> recipient).
+        try vexor.cpi.systemTransfer(accts.authority, accts.recipient, args.amount);
+        vexor.log.log("vault: withdrew");
+    }
+};
+
+export fn entrypoint(input: [*]u8) callconv(.c) u64 {
+    return vexor.entrypoint.run(input, Vault);
+}

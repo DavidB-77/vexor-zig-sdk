@@ -122,35 +122,177 @@ fn writeValue(comptime T: type, value: T, buf: []u8, offset: *usize) Error!void 
     }
 }
 
-test "borsh: struct roundtrip" {
-    const Ix = struct {
-        tag: u8,
-        amount: u64,
-        flag: bool,
-    };
-    const original: Ix = .{ .tag = 1, .amount = 1_000_000, .flag = true };
-    var buf: [sizeOf(Ix)]u8 = undefined;
-    const bytes = try serialize(Ix, original, &buf);
-    try std.testing.expectEqual(@as(usize, 10), bytes.len); // 1 + 8 + 1
-    const decoded = try deserialize(Ix, bytes);
-    try std.testing.expectEqual(original.tag, decoded.tag);
-    try std.testing.expectEqual(original.amount, decoded.amount);
-    try std.testing.expectEqual(original.flag, decoded.flag);
+const testing = std.testing;
+
+/// Serialize `v` into a stack buffer then decode it back, asserting identity.
+fn roundtrip(comptime T: type, v: T) !T {
+    var buf: [sizeOf(T)]u8 = undefined;
+    const bytes = try serialize(T, v, &buf);
+    try testing.expectEqual(@as(usize, sizeOf(T)), bytes.len);
+    return deserialize(T, bytes);
 }
 
-test "borsh: enum discriminant" {
+// --- sizeOf ----------------------------------------------------------------
+
+test "borsh: sizeOf of every supported fixed type" {
+    try testing.expectEqual(@as(usize, 1), sizeOf(u8));
+    try testing.expectEqual(@as(usize, 2), sizeOf(u16));
+    try testing.expectEqual(@as(usize, 4), sizeOf(u32));
+    try testing.expectEqual(@as(usize, 8), sizeOf(u64));
+    try testing.expectEqual(@as(usize, 16), sizeOf(u128));
+    try testing.expectEqual(@as(usize, 8), sizeOf(i64));
+    try testing.expectEqual(@as(usize, 1), sizeOf(bool));
+    try testing.expectEqual(@as(usize, 4), sizeOf(enum(u32) { a, b }));
+    try testing.expectEqual(@as(usize, 12), sizeOf([3]u32));
+    try testing.expectEqual(@as(usize, 10), sizeOf(struct { a: u8, b: u64, c: bool }));
+}
+
+// --- unsigned integers (little-endian) -------------------------------------
+
+test "borsh: unsigned integer round-trips at every width" {
+    try testing.expectEqual(@as(u8, 0xAB), try roundtrip(u8, 0xAB));
+    try testing.expectEqual(@as(u16, 0xBEEF), try roundtrip(u16, 0xBEEF));
+    try testing.expectEqual(@as(u32, 0xDEADBEEF), try roundtrip(u32, 0xDEADBEEF));
+    try testing.expectEqual(@as(u64, std.math.maxInt(u64)), try roundtrip(u64, std.math.maxInt(u64)));
+    try testing.expectEqual(@as(u128, std.math.maxInt(u128)), try roundtrip(u128, std.math.maxInt(u128)));
+    try testing.expectEqual(@as(u64, 0), try roundtrip(u64, 0));
+}
+
+test "borsh: unsigned integers are encoded little-endian" {
+    var buf: [4]u8 = undefined;
+    try testing.expectEqualSlices(u8, &.{ 0xEF, 0xBE, 0xAD, 0xDE }, try serialize(u32, 0xDEADBEEF, &buf));
+    var b8: [8]u8 = undefined;
+    try testing.expectEqualSlices(u8, &.{ 0x40, 0x42, 0x0f, 0, 0, 0, 0, 0 }, try serialize(u64, 1_000_000, &b8));
+}
+
+// --- signed integers (two's-complement, negatives) -------------------------
+
+test "borsh: signed integer round-trips including negatives" {
+    try testing.expectEqual(@as(i8, -1), try roundtrip(i8, -1));
+    try testing.expectEqual(@as(i8, std.math.minInt(i8)), try roundtrip(i8, std.math.minInt(i8)));
+    try testing.expectEqual(@as(i16, -12345), try roundtrip(i16, -12345));
+    try testing.expectEqual(@as(i32, -2_000_000_000), try roundtrip(i32, -2_000_000_000));
+    try testing.expectEqual(@as(i64, std.math.minInt(i64)), try roundtrip(i64, std.math.minInt(i64)));
+    try testing.expectEqual(@as(i128, -1), try roundtrip(i128, -1));
+}
+
+test "borsh: negative int is two's-complement little-endian" {
+    var buf: [4]u8 = undefined;
+    // i32(-1) = 0xFFFFFFFF
+    try testing.expectEqualSlices(u8, &.{ 0xFF, 0xFF, 0xFF, 0xFF }, try serialize(i32, -1, &buf));
+}
+
+// --- bool ------------------------------------------------------------------
+
+test "borsh: bool round-trips and encodes as a single byte" {
+    try testing.expectEqual(true, try roundtrip(bool, true));
+    try testing.expectEqual(false, try roundtrip(bool, false));
+    var buf: [1]u8 = undefined;
+    try testing.expectEqualSlices(u8, &.{1}, try serialize(bool, true, &buf));
+    try testing.expectEqualSlices(u8, &.{0}, try serialize(bool, false, &buf));
+}
+
+// --- enum ------------------------------------------------------------------
+
+test "borsh: enum discriminant (u32 tag)" {
     const Kind = enum(u32) { init, increment, decrement };
     var buf: [4]u8 = undefined;
     const bytes = try serialize(Kind, .increment, &buf);
-    try std.testing.expectEqualSlices(u8, &.{ 1, 0, 0, 0 }, bytes);
-    try std.testing.expectEqual(Kind.increment, try deserialize(Kind, bytes));
+    try testing.expectEqualSlices(u8, &.{ 1, 0, 0, 0 }, bytes);
+    try testing.expectEqual(Kind.increment, try deserialize(Kind, bytes));
 }
 
-test "borsh: truncated input errors" {
-    try std.testing.expectError(Error.BorshTruncated, deserialize(u64, &.{ 1, 2, 3 }));
+test "borsh: enum discriminant (u8 tag)" {
+    const Tag = enum(u8) { a = 0, b = 1, c = 2 };
+    try testing.expectEqual(Tag.c, try roundtrip(Tag, .c));
+    var buf: [1]u8 = undefined;
+    try testing.expectEqualSlices(u8, &.{2}, try serialize(Tag, .c, &buf));
+}
+
+// --- fixed-length arrays ---------------------------------------------------
+
+test "borsh: fixed array of bytes round-trips" {
+    const arr = [_]u8{ 1, 2, 3, 4, 5 };
+    try testing.expectEqual(arr, try roundtrip([5]u8, arr));
+}
+
+test "borsh: fixed array of wider ints round-trips and packs contiguously" {
+    const arr = [_]u32{ 0x11111111, 0x22222222, 0x33333333 };
+    try testing.expectEqual(arr, try roundtrip([3]u32, arr));
+    var buf: [12]u8 = undefined;
+    const bytes = try serialize([3]u32, arr, &buf);
+    try testing.expectEqual(@as(usize, 12), bytes.len);
+    try testing.expectEqual(@as(u8, 0x11), bytes[0]);
+    try testing.expectEqual(@as(u8, 0x33), bytes[8]);
+}
+
+// --- structs (flat + nested) -----------------------------------------------
+
+test "borsh: struct round-trip" {
+    const Ix = struct { tag: u8, amount: u64, flag: bool };
+    const original: Ix = .{ .tag = 1, .amount = 1_000_000, .flag = true };
+    var buf: [sizeOf(Ix)]u8 = undefined;
+    const bytes = try serialize(Ix, original, &buf);
+    try testing.expectEqual(@as(usize, 10), bytes.len); // 1 + 8 + 1
+    const decoded = try deserialize(Ix, bytes);
+    try testing.expectEqual(original.tag, decoded.tag);
+    try testing.expectEqual(original.amount, decoded.amount);
+    try testing.expectEqual(original.flag, decoded.flag);
+}
+
+test "borsh: nested struct round-trips field-order-preserving" {
+    const Inner = struct { x: u16, y: i32 };
+    const Outer = struct { kind: enum(u8) { a, b }, inner: Inner, tail: [2]u8 };
+    const original: Outer = .{ .kind = .b, .inner = .{ .x = 0xABCD, .y = -7 }, .tail = .{ 9, 8 } };
+    const decoded = try roundtrip(Outer, original);
+    try testing.expectEqual(original.kind, decoded.kind);
+    try testing.expectEqual(original.inner.x, decoded.inner.x);
+    try testing.expectEqual(original.inner.y, decoded.inner.y);
+    try testing.expectEqual(original.tail, decoded.tail);
+}
+
+test "borsh: deserializeCounted reports consumed bytes" {
+    const Ix = struct { a: u8, b: u32 };
+    var buf: [5]u8 = undefined;
+    const bytes = try serialize(Ix, .{ .a = 1, .b = 2 }, &buf);
+    const r = try deserializeCounted(Ix, bytes);
+    try testing.expectEqual(@as(usize, 5), r.consumed);
+    try testing.expectEqual(@as(u32, 2), r.value.b);
+}
+
+// --- malformed / truncated input -------------------------------------------
+
+test "borsh: truncated integer errors" {
+    try testing.expectError(Error.BorshTruncated, deserialize(u64, &.{ 1, 2, 3 }));
+    try testing.expectError(Error.BorshTruncated, deserialize(u128, &.{ 1, 2, 3, 4, 5, 6, 7, 8 }));
+}
+
+test "borsh: truncated array / struct errors" {
+    try testing.expectError(Error.BorshTruncated, deserialize([4]u32, &.{ 1, 2, 3 }));
+    const Ix = struct { a: u32, b: u64 };
+    try testing.expectError(Error.BorshTruncated, deserialize(Ix, &.{ 1, 2, 3, 4, 5 }));
+}
+
+test "borsh: empty input for a non-empty type errors" {
+    try testing.expectError(Error.BorshTruncated, deserialize(u8, &.{}));
+    try testing.expectError(Error.BorshTruncated, deserialize(bool, &.{}));
 }
 
 test "borsh: bad enum tag errors" {
     const Kind = enum(u8) { a, b };
-    try std.testing.expectError(Error.BorshBadEnumTag, deserialize(Kind, &.{9}));
+    try testing.expectError(Error.BorshBadEnumTag, deserialize(Kind, &.{9}));
 }
+
+test "borsh: serialize into an undersized buffer errors cleanly" {
+    var small: [3]u8 = undefined;
+    try testing.expectError(Error.BorshTruncated, serialize(u64, 1, &small));
+}
+
+// --- documented Phase-C gaps -----------------------------------------------
+//
+// Vec / Option / String (heap-backed, length-prefixed) are intentionally NOT
+// implemented in Phase B — `sizeOf`/`readValue`/`writeValue` raise a
+// `@compileError` for any non-fixed-size type, so a program that reaches for
+// one fails at COMPILE time (loud) rather than mis-encoding at runtime (silent).
+// This is verified by construction: the supported set above is exhaustive for
+// the type kinds the switch statements handle (int/bool/enum/array/struct).

@@ -19,6 +19,23 @@ pub fn build(b: *std.Build) void {
     });
     vexor_mod.addImport("solana_program_sdk", sol_mod);
 
+    // Struct reification for the comptime `Accounts(schema)` type differs by
+    // compiler: vanilla Zig 0.15.2 (host tests) uses `@Type`, the 0.16
+    // solana-zig fork (on-chain build) uses `@Struct`, and the two builtins
+    // cannot share a source file. Select the matching implementation by the
+    // BUILDING compiler's version (this same build.zig runs under both), and
+    // wire it in under a single import name that accounts.zig depends on.
+    const reify_file = if (@import("builtin").zig_version.minor >= 16)
+        "src/reify_struct.zig"
+    else
+        "src/reify_type.zig";
+    const reify_mod = b.createModule(.{
+        .root_source_file = b.path(reify_file),
+        .target = target,
+        .optimize = optimize,
+    });
+    vexor_mod.addImport("account_reify", reify_mod);
+
     // Host-side unit tests (native target; is_bpf_program == false).
     const unit_tests = b.addTest(.{ .root_module = vexor_mod });
     const run_unit_tests = b.addRunArtifact(unit_tests);

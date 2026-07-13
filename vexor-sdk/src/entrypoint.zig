@@ -40,3 +40,50 @@ pub fn run(input: [*]u8, comptime Program: type) u64 {
 fn errName(err: anyerror) []const u8 {
     return @errorName(err);
 }
+
+// ---------------------------------------------------------------------------
+// Tests: drive run() end-to-end against a hand-built input region (the exact
+// byte layout the sBPF loader hands the program), asserting the error->status
+// mapping. Layout for a zero-account instruction:
+//   [u64 num_accounts=0][u64 data_len][data bytes][program_id 32 bytes]
+// ---------------------------------------------------------------------------
+
+const testing = std.testing;
+
+test "entrypoint: errName maps errors to their compiler-provided names" {
+    try testing.expectEqualStrings("MissingInstructionTag", errName(error.MissingInstructionTag));
+    try testing.expectEqualStrings("Overflow", errName(error.Overflow));
+}
+
+/// Build a no-account input region carrying `data` and a dummy program id.
+fn mkInput(comptime data: []const u8) [16 + data.len + 32]u8 {
+    var buf: [16 + data.len + 32]u8 align(8) = undefined;
+    std.mem.writeInt(u64, buf[0..8], 0, .little); // num_accounts = 0
+    std.mem.writeInt(u64, buf[8..16], data.len, .little); // data_len
+    @memcpy(buf[16 .. 16 + data.len], data);
+    @memset(buf[16 + data.len ..], 0); // program_id = 0
+    return buf;
+}
+
+test "entrypoint: run returns 0 when process succeeds" {
+    const Ok = struct {
+        pub fn process(ctx: *const Context) !void {
+            // Exercise that the data region was parsed and handed through.
+            if (ctx.data.len != 2 or ctx.data[0] != 7) return error.BadData;
+        }
+    };
+    // The sBPF loader hands the program an 8-aligned input region; Context.load
+    // relies on that. A by-value array is only 1-aligned, so align the storage.
+    var input align(8) = mkInput(&.{ 7, 9 });
+    try testing.expectEqual(@as(u64, 0), run(&input, Ok));
+}
+
+test "entrypoint: run returns 1 when process errors" {
+    const Fails = struct {
+        pub fn process(_: *const Context) !void {
+            return error.DeliberateFailure;
+        }
+    };
+    var input align(8) = mkInput(&.{1});
+    try testing.expectEqual(@as(u64, 1), run(&input, Fails));
+}

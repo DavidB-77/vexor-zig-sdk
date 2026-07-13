@@ -9,8 +9,9 @@ Solana-loadable sBPF `.so` today, and is the community toolchain healthy enough 
 on?"* — and the answer is **yes**. **Phase B (this update) builds the first original SDK
 code on top of that floor: [`vexor-sdk/`](./vexor-sdk) — the ergonomic + comptime-safety
 layer** (declarative comptime account validation, a typed entrypoint, Borsh, PDA/CPI
-helpers, sBPF-safe formatting) plus a real example program and a live dual-oracle
-conformance run. See [Phase B: the vexor-sdk layer](#phase-b-the-vexor-sdk-layer) below.
+helpers, sBPF-safe formatting) plus **two** real example programs and a live dual-oracle
+conformance run over both. See [Phase B: the vexor-sdk layer](#phase-b-the-vexor-sdk-layer) below.
+Build and test instructions live in [`BUILDING.md`](./BUILDING.md) and [`TESTING.md`](./TESTING.md).
 Everything past that (IDL generation, audit, SPL bindings) is still roadmap, not code, and
 is called out honestly.
 
@@ -24,6 +25,7 @@ authoritative spike writeup this README summarizes and links out from.
 - [1. What this is](#1-what-this-is)
 - [2. Phase-A result: Zig → sBPF is proven](#2-phase-a-result-zig--sbpf-is-proven)
 - [Phase B: the vexor-sdk layer](#phase-b-the-vexor-sdk-layer)
+- [Testing and conformance](#testing-and-conformance)
 - [3. The full Zig stack: dual-oracle conformance](#3-the-full-zig-stack-dual-oracle-conformance)
 - [4. Quickstart: reproduce the spike](#4-quickstart-reproduce-the-spike)
 - [5. Repo layout](#5-repo-layout)
@@ -221,74 +223,96 @@ Anchor, with the key structural difference that everything Anchor does with proc
 
 You declare a schema — an ordered list of named accounts, each carrying a `Constraint`
 (`is_signer`, `is_writable`, `owner == <program>`, `address == <pubkey>`, `executable`, a
-data `discriminator`). `Accounts(schema)` reifies (via Zig 0.16's `@Struct`) a typed struct
-with one `Account` field per entry and a `parse(ctx)` method **whose validation body is
-generated at compile time by an `inline for` over the schema**. Because the schema is
-comptime, an account with no constraints emits *no* branches and a signer account emits
-*exactly one* — the same zero-overhead cost model as Anchor's generated code, but there is
-no reflection, allocation, or dynamic dispatch at runtime. Each constraint maps to a
-distinct exploit class:
+data `discriminator`). `Accounts(schema)` reifies a typed struct with one `Account` field
+per entry and a `parse(ctx)` method **whose validation body is generated at compile time by
+an `inline for` over the schema**. Because the schema is comptime, an account with no
+constraints emits *no* branches and a signer account emits *exactly one* — the same
+zero-overhead cost model as Anchor's generated code, but there is no reflection, allocation,
+or dynamic dispatch at runtime. Each constraint maps to a distinct exploit class:
 
 | Constraint | Exploit prevented | Error on violation |
 |---|---|---|
 | `is_signer` | missing signer check (the #1 Solana bug) | `MissingRequiredSignature` |
+| `is_writable` | write to a read-only account | `AccountNotWritable` |
+| `executable` | fake / non-program account | `InvalidAccountExecutableFlag` |
 | `owner` | owner confusion | `InvalidAccountOwner` |
 | `address` | account substitution | `InvalidAccountAddress` |
 | `discriminator` | wrong-type / uninitialized account | `AccountDiscriminatorMismatch` |
 
+> **Compiler note.** The struct reification needs `@Type` on vanilla Zig 0.15.2 (the
+> host-test compiler) but `@Struct` on the 0.16 `solana-zig` fork (the on-chain compiler) —
+> the two builtins are mutually exclusive and can't share a file. `vexor-sdk/build.zig`
+> selects `src/reify_type.zig` or `src/reify_struct.zig` by the building compiler's version
+> and wires it in under one import name, so `accounts.zig` stays version-agnostic. Details
+> in [`BUILDING.md`](./BUILDING.md).
+
 The **deliberate safety violation is caught by a green unit test**
-(`accounts.zig` → *"accounts: missing signer is rejected"*): a schema requires a signer, an
-account is passed **without** its signature, and `parse` returns
-`error.MissingRequiredSignature` at validation time instead of silently executing.
-`vexor-sdk`'s host test suite is **15/15 passing** (signer/owner/address/too-few-accounts
-rejection, Borsh round-trips + truncation/bad-tag errors, PDA derive-and-verify, CPI
-encoding, decimal formatting).
+(`accounts.zig` → *"accounts: is_signer NEGATIVE — missing signer is rejected"*): a schema
+requires a signer, an account is passed **without** its signature, and `parse` returns
+`error.MissingRequiredSignature` at validation time instead of silently executing. This is
+one row of an **exhaustive comptime-safety matrix** — every constraint above has both a
+positive (valid account passes) and a negative (violation → the *exact* mapped error) test,
+plus constraint combinations, multi-account schemas, and the zero-branch guarantee for
+unconstrained accounts. `vexor-sdk`'s host test suite is **58/58 passing**; the full
+breakdown and the matrix table are in [`TESTING.md`](./TESTING.md).
 
-### The example program: `examples/counter/`
+### The example programs: `examples/counter/` and `examples/vault/`
 
-[`examples/counter/`](./examples/counter) is a small but real program that uses the whole
-layer end to end: `entrypoint.run` for dispatch, `borsh` for the instruction discriminant +
-payload, `Accounts(schema)` comptime validation (authority must sign; the counter account
-must be program-owned + writable), `pda.deriveAndVerify` as a runtime substitution guard
-(the counter must be the PDA `["counter", authority]`), a `cpi.systemTransfer` on the
-`fund` path, and `fmt.logKv` to log the new count without the bigint stack trap. It compiles
-to a valid sBPF object:
+Two small but real programs exercise the whole layer, deliberately with **different
+constraint sets** so together they cover the full surface:
+
+- [`examples/counter/`](./examples/counter): `entrypoint.run` for dispatch, `borsh` for the
+  instruction discriminant + payload, `Accounts(schema)` comptime validation (authority must
+  sign; the counter account must be program-owned + writable), `pda.deriveAndVerify` as a
+  runtime substitution guard (the counter must be the PDA `["counter", authority]`), a
+  `cpi.systemTransfer` on the `fund` path, and `fmt.logKv` to log the new count without the
+  bigint stack trap.
+- [`examples/vault/`](./examples/vault): adds the **`discriminator` account constraint** — the
+  vault account must carry the 8-byte `"VAULTV01"` account-type tag (the Anchor-style
+  wrong-type / uninitialized guard) on top of signer/writable/owner — plus a typed
+  System-Program transfer CPI on the `withdraw` path. Vault account layout is
+  `[8-byte "VAULTV01"][u64 balance]`; `deposit` verifies the vault is the PDA
+  `["vault", authority]` and advances the balance.
+
+Both compile to valid sBPF objects (`readelf -h … | grep Machine` → `0x107 = 263 = EM_SBF`)
+with the expected undefined syscall shims present (`entrypoint` FUNC, `sol_log_`,
+`sol_try_find_program_address`, `sol_invoke_signed_c`).
+
+### Dual-oracle conformance — made real, for both programs
+
+[`conformance/`](./conformance) runs each exact `.so` through **`zbpf` — Vexor's own sBPF
+VM** (§3) — and asserts the result. This is the differentiator no Rust/Anchor stack offers,
+because there is only one VM in that world; here the SDK's output is checked against the
+same engine the validator votes with. `zig build conformance` runs both:
 
 ```
-$ readelf -h examples/counter/zig-out/lib/counter.so | grep Machine
-  Machine:  <unknown>: 0x107          # 0x107 = 263 = EM_SBF ✅
-```
-
-with the expected undefined syscall shims present: `entrypoint` (FUNC), `sol_log_`,
-`sol_try_find_program_address` (PDA), and `sol_invoke_signed_c` (CPI).
-
-### Dual-oracle conformance — made real
-
-[`conformance/`](./conformance) runs that exact `counter.so` through **`zbpf` — Vexor's own
-sBPF VM** (§3) — and asserts the result. This is the differentiator no Rust/Anchor stack
-offers, because there is only one VM in that world; here the SDK's output is checked against
-the same engine the validator votes with. The `increment(5)` instruction against the true
-PDA account produces:
-
-```
-$ cd conformance && zig build run          # built with vanilla zig 0.15.2 (zbpf's target)
+$ cd conformance && zig build conformance   # built with vanilla zig 0.15.2 (zbpf's target)
 === vexor-sdk counter.so through zbpf (Vexor VM) ===
-sbpf_version = v0
 success      = true
-return_code  = 0
 consumed_cu  = 1776 (exact)
   log: counter=5
   mutated f4.. new_state(LE) = 5 0 0 0 0 0 0 0
 CONFORMANCE OK: counter 0 -> 5, exact CU = 1776
+=== vexor-sdk vault.so through zbpf (Vexor VM) ===
+success      = true
+consumed_cu  = 1792 (exact)
+  log: vault.balance=7
+  mutated 58.. new_state = 86 65 85 76 84 86 48 49 7 0 0 0 0 0 0 0   # "VAULTV01" + balance=7
+CONFORMANCE OK: vault balance 0 -> 7, exact CU = 1792
 ```
 
-r0 = 0, the counter PDA is mutated `0 → 5`, the `fmt.logKv` line `counter=5` proves the
-stack-safe formatter runs on-chain via `sol_log_`, and the VM reports an **exact 1776 CU**
-charge (the number the live validator would bill). A CI gate would fail on any drift in r0,
-mutation, or CU. (`zbpf` targets vanilla Zig 0.15.2 while the SDK toolchain is the 0.16
-fork, so the two are not co-compiled — the counter PDA + program-id constants in the runner
-are derived offline with the SDK, exactly as an off-chain client would; the exact command
-is in [`conformance/`](./conformance).)
+| Program | Instruction | Result | **Exact CU anchor** |
+|---|---|---|---:|
+| `counter` | `increment(5)` | count `0 → 5` | **1776** |
+| `vault` | `deposit(7)` | balance `0 → 7`, `"VAULTV01"` tag preserved | **1792** |
+
+r0 = 0 in both, the PDA account is mutated as expected, the `fmt.logKv` lines prove the
+stack-safe formatter runs on-chain via `sol_log_`, and the VM reports an **exact** CU charge
+(the number the live validator would bill). A CI gate fails on any drift in r0, mutation, or
+CU. (`zbpf` targets vanilla Zig 0.15.2 while the SDK toolchain is the 0.16 fork, so the two
+are not co-compiled — the program-id + PDA constants in each runner are derived offline with
+the SDK, exactly as an off-chain client would, and are pinned honest by the reproducibility
+KATs in `pda.zig`; see [`TESTING.md`](./TESTING.md).)
 
 ### What Phase B did *not* do (deferred to Phase C–E)
 
@@ -307,6 +331,29 @@ conformance, now a real passing run rather than "two artifacts that agree"). Sti
   (gap #5). `vexor-sdk` is testnet-grade exploratory code; **do not deploy it to mainnet**.
 - Borsh `Vec`/`Option`/`String` (heap-backed, length-prefixed types) and a fuller CPI
   meta-builder are also Phase-C ergonomics work.
+
+---
+
+## Testing and conformance
+
+Two independent gates guard the repo — full details in [`TESTING.md`](./TESTING.md), build
+mechanics in [`BUILDING.md`](./BUILDING.md):
+
+- **Host unit tests** — `zig build test` in [`vexor-sdk/`](./vexor-sdk) (vanilla Zig 0.15.2)
+  is the **canonical host-test entry point**: **58/58 passing**. Coverage: the exhaustive
+  comptime-safety matrix (each of the six constraints × positive-pass + negative-exact-error,
+  plus combinations, multi-account, and the zero-branch guarantee), Borsh round-trip of every
+  supported type + the full malformed→error surface, PDA find/create/deriveAndVerify +
+  wrong-bump/seed rejection + the fixture-reproducibility KATs, stack-safe `fmt` edge values,
+  and the `entrypoint` error→status mapping driven against a hand-built input region.
+- **Dual-oracle conformance** — `zig build conformance` in [`conformance/`](./conformance)
+  runs every example `.so` through `zbpf` (Vexor's VM), asserting result + mutation + an
+  **exact CU anchor** (`counter = 1776`, `vault = 1792`). Any drift fails the build.
+
+| Layer | Command | Compiler | Gate |
+|---|---|---|---|
+| Host unit tests | `cd vexor-sdk && zig build test` | vanilla 0.15.2 | 58/58 tests |
+| Conformance | `cd conformance && zig build conformance` | vanilla 0.15.2 + zbpf | r0 + mutation + exact CU |
 
 ---
 
@@ -396,20 +443,28 @@ stack-bounded formatting path.
 ```
 zig-solana-sdk-spike/
 ├── README.md                    — this file
+├── BUILDING.md                  — how to build every artifact (+ the two-compiler split)
+├── TESTING.md                   — host tests + dual-oracle conformance, in full
 ├── PHASE-A-FINDINGS.md          — the authoritative spike writeup (read this for full detail)
 ├── vexor-sdk/                   — Phase B: the ergonomic + comptime-safety SDK layer
 │   ├── src/accounts.zig         — comptime Accounts(schema) validation (the headline)
+│   ├── src/reify_type.zig       — struct reification via @Type (vanilla 0.15.2)
+│   ├── src/reify_struct.zig     — struct reification via @Struct (0.16 solana-zig)
 │   ├── src/entrypoint.zig       — run(input, Program) wrapper
 │   ├── src/borsh.zig            — comptime-derived Borsh (de)serialization
 │   ├── src/pda.zig              — PDA find/create + deriveAndVerify guard
 │   ├── src/cpi.zig              — typed invoke/invokeSigned + systemTransfer
 │   ├── src/fmt.zig              — sBPF-stack-safe integer logging
-│   └── build.zig(.zon)          — module + `zig build test` (15/15 host tests)
-├── examples/counter/            — Phase B: real program using the whole SDK layer
+│   └── build.zig(.zon)          — module + `zig build test` (58/58 host tests); selects the reify file by compiler version
+├── examples/counter/            — Phase B: real program (signer/owner/PDA/CPI)
 │   └── zig-out/lib/counter.so   — built sBPF object (EM_SBF), kept for reference/conformance
-├── conformance/                 — Phase B: runs counter.so through zbpf (Vexor's VM)
-│   ├── src/run_counter.zig      — `zig build run` -> r0/logs/mutations/exact CU
-│   └── counter.so               — the fixture the runner loads
+├── examples/vault/              — Phase B: second program (adds the discriminator constraint)
+│   └── zig-out/lib/vault.so     — built sBPF object (EM_SBF)
+├── conformance/                 — Phase B: runs each example .so through zbpf (Vexor's VM)
+│   ├── src/run_counter.zig      — `zig build run-counter` -> r0/logs/mutations/exact CU 1776
+│   ├── src/run_vault.zig        — `zig build run-vault`   -> r0/logs/mutations/exact CU 1792
+│   ├── counter.so               — the counter fixture the runner loads
+│   └── vault.so                 — the vault fixture the runner loads
 ├── hello/                       — minimal working Zig Solana program (Phase A)
 │   ├── src/main.zig             — entrypoint, calls solana.log.log()
 │   ├── build.zig                — wires the SDK's sbf_target + buildProgram()
@@ -530,11 +585,15 @@ pre-production and testnet-grade exploratory work, not a shipping alternative to
   throughout this README and `PHASE-A-FINDINGS.md` as the broader ecosystem this SDK layer
   sits in.
 
-**This repo's own content** (`hello/` sample program, `PHASE-A-FINDINGS.md`, this README) —
-license **TBD**. No new original SDK code has been written here yet (Phase A is evaluation
-and vendoring, not authorship); a license will be chosen once this project moves from spike
-to an actual maintained fork/contribution (Apache-2.0, matching the upstream SDK, is the
-likely default — stated here honestly as not yet decided rather than assumed).
+**This repo's own content** — the Phase-A `hello/` sample, `PHASE-A-FINDINGS.md`, this
+README, **and the Phase-B original SDK code** ([`vexor-sdk/`](./vexor-sdk), the
+`examples/counter` + `examples/vault` programs, and the `conformance/` runners) — is
+license **TBD**. Phase B is the first original authorship in this repo (the comptime-safety
+layer, Borsh/PDA/CPI/fmt helpers, and the dual-oracle runners are new work; the vendored
+`solana-program-sdk-zig/` remains unmodified upstream); a license will be chosen once this
+project moves from spike to an actual maintained fork/contribution (Apache-2.0, matching the
+upstream SDK, is the likely default — stated here honestly as not yet decided rather than
+assumed).
 
 **Sibling Vexor-stack projects referenced above** — [`zbpf`](https://github.com/DavidB-77/zbpf)
 is a separate, independently-licensed public repository (Apache-2.0); `vexor-program-test`

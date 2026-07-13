@@ -73,6 +73,45 @@ test "cpi: system transfer instruction data encoding" {
     try testing.expectEqualSlices(u8, &.{ 2, 0, 0, 0, 0x40, 0x42, 0x0f, 0, 0, 0, 0, 0 }, &data);
 }
 
+test "cpi: system transfer encoding at boundaries (0 and max)" {
+    try testing.expectEqualSlices(u8, &.{ 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, &transferData(0));
+    try testing.expectEqualSlices(
+        u8,
+        &.{ 2, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff },
+        &transferData(std.math.maxInt(u64)),
+    );
+}
+
 test "cpi: system program id" {
     try testing.expectFmt("11111111111111111111111111111111", "{f}", .{system_program_id});
+    // The System Program id is the all-zero key.
+    try testing.expectEqualSlices(u8, &(.{0} ** 32), &system_program_id.bytes);
+}
+
+// On the host (is_bpf_program == false) there is no runtime to service a CPI, so
+// invoke/invokeSigned/systemTransfer must fail cleanly rather than pretend to
+// succeed. (The real dispatch is proven on-chain via the conformance runner.)
+test "cpi: invoke paths fail cleanly off-chain" {
+    var from_data: Account.Data = .{
+        .duplicate_index = 255,
+        .is_signer = 1,
+        .is_writable = 1,
+        .is_executable = 0,
+        .original_data_len = 0,
+        .id = PublicKey.from(.{1} ** 32),
+        .owner_id = PublicKey.from(.{0} ** 32),
+        .lamports = 10,
+        .data_len = 0,
+    };
+    var to_data = from_data;
+    to_data.id = PublicKey.from(.{2} ** 32);
+    to_data.is_signer = 0;
+    const from = Account{ .ptr = &from_data };
+    const to = Account{ .ptr = &to_data };
+    try testing.expectError(error.CrossProgramInvocationFailed, systemTransfer(from, to, 1));
+
+    const metas = [_]Account.Param{.{ .id = &from_data.id, .is_writable = true, .is_signer = true }};
+    const infos = [_]Account.Info{from.info()};
+    try testing.expectError(error.CrossProgramInvocationFailed, invoke(&system_program_id, &metas, &.{}, &infos));
+    try testing.expectError(error.CrossProgramInvocationFailed, invokeSigned(&system_program_id, &metas, &.{}, &infos, &.{}));
 }
