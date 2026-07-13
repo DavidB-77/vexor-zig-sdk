@@ -116,6 +116,43 @@ Each runner asserts `r0 == success`, the expected account mutation, **and** a
 checked-in exact compute-unit anchor (`counter = 1776`, `vault = 1792`). A drift
 in any of those fails the build — see `TESTING.md`.
 
+## 5. `zig build idl` — emit + validate the IDLs (vanilla 0.15.2)
+
+Run from the **repo root** with vanilla 0.15.2. IDL generation is an off-chain
+activity (it produces JSON, not a program), so it uses the host compiler — the
+same one as the unit tests, which is also the one with `@Type`-based struct
+reification.
+
+```bash
+cd /home/davidb/zig-solana-sdk-spike
+nice -n 19 ionice -c3 taskset -c 28-31 /home/davidb/zig-0.15.2/zig build idl
+# -> examples/counter/idl.json, examples/vault/idl.json  (regenerated + validated)
+```
+
+The root `build.zig` builds the generic `tools/idlgen.zig` once per example (with
+the `program` module aliased to that example's `main.zig`), then runs it to
+regenerate `examples/<name>/idl.json` in the source tree and cross-check the
+emitted JSON against the program's comptime manifest. The run has side effects
+(it writes into the repo) but is idempotent — a clean tree stays clean.
+
+> **Why the host compiler can import an on-chain program.** The vendored SDK's
+> PDA path references `builtin.cpu.arch == .sbf`, an enum member vanilla 0.15.2
+> does not have; a non-test native binary that pulled it in would not compile.
+> The example programs therefore gate their sBPF `entrypoint` **export** on
+> `builtin.output_mode == .Lib` (see `examples/*/src/main.zig`). When the IDL
+> generator imports a program as an *executable* (`.Exe`), the export — and the
+> sbf-gated dispatch it would drag in — is omitted, so only the pure-data
+> `program_idl` manifest is walked. The emitted on-chain `.so` is byte-identical
+> either way (the exported `entrypointImpl` body is unchanged), so the CU anchors
+> are unaffected. The repo-root `zig build test` also runs the host unit suite as
+> a convenience.
+
+Optional client-side smoke (needs `node`; installs nothing):
+
+```bash
+nice -n 19 taskset -c 28-31 node tools/idl_smoke.mjs examples/counter/idl.json examples/vault/idl.json
+```
+
 ---
 
 ## Build order for a clean-tree reproduction
@@ -133,4 +170,6 @@ cp examples/vault/zig-out/lib/vault.so     conformance/vault.so
 (cd vexor-sdk && /home/davidb/zig-0.15.2/zig build test)
 # 4. conformance (0.15.2)
 (cd conformance && /home/davidb/zig-0.15.2/zig build conformance)
+# 5. IDL emit + validation (0.15.2, from repo root)
+/home/davidb/zig-0.15.2/zig build idl
 ```

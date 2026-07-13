@@ -1,0 +1,18 @@
+.{
+    .name = .vexor_zig_sdk,
+    .version = "0.1.0",
+    .fingerprint = 0xc113bd9507fce2f7,
+    .minimum_zig_version = "0.15.0",
+    .dependencies = .{
+        .solana_program_sdk = .{
+            .path = "solana-program-sdk-zig",
+        },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "vexor-sdk",
+        "examples",
+        "tools",
+    },
+}

@@ -18,6 +18,7 @@
 //!
 //! Counter account layout (Borsh): { count: u64 } (8 bytes).
 
+const builtin = @import("builtin");
 const vexor = @import("vexor_sdk");
 const PublicKey = vexor.PublicKey;
 
@@ -57,6 +58,48 @@ const FundAccounts = vexor.accounts.Accounts(&.{
     .{ .name = "authority", .constraint = .{ .is_signer = true, .is_writable = true } },
     .{ .name = "counter", .constraint = .{ .is_writable = true } },
 });
+
+/// IDL manifest (Phase C) — the single source of truth the `zig build idl`
+/// step walks to emit `idl.json`. Every field references the SAME dispatch
+/// inputs used above: the `Tag` enum values (the real 1-byte instruction
+/// discriminators), the `*Args` Borsh structs, the `*Accounts` comptime
+/// validators (whose retained schema supplies signer/mut), the PDA seeds this
+/// program actually derives, and the on-chain `CounterState` layout. It is a
+/// comptime-only declaration — stripped from the on-chain object, zero CU.
+pub const program_idl: vexor.idl.Idl = .{
+    .name = "counter",
+    .version = "0.1.0",
+    .address = "Coun1er1111111111111111111111111111111111111",
+    .instructions = &.{
+        .{
+            .name = "increment",
+            .discriminant = @intFromEnum(Tag.increment),
+            .Args = IncrementArgs,
+            .Accounts = IncrementAccounts,
+            // counter is the PDA ["counter", authority] (verified in increment()).
+            .pdas = &.{.{ .account = "counter", .seeds = &.{
+                .{ .literal = "counter" },
+                .{ .account = "authority" },
+            } }},
+        },
+        .{
+            .name = "fund",
+            .discriminant = @intFromEnum(Tag.fund),
+            .Args = FundArgs,
+            .Accounts = FundAccounts,
+        },
+    },
+    // CounterState carries no account-type discriminator tag (raw { count: u64 }).
+    .accounts = &.{
+        .{ .name = "CounterState", .Layout = CounterState, .discriminator = null },
+    },
+    .errors = &.{
+        .{ .code = 0, .name = "MissingInstructionTag", .msg = "instruction data was empty" },
+        .{ .code = 1, .name = "BadInstructionTag", .msg = "unknown instruction discriminant" },
+        .{ .code = 2, .name = "CounterPdaMismatch", .msg = "counter is not the PDA for this authority" },
+        .{ .code = 3, .name = "CounterAccountTooSmall", .msg = "counter account data is undersized" },
+    },
+};
 
 pub const Counter = struct {
     pub fn process(ctx: *const vexor.Context) !void {
@@ -101,6 +144,19 @@ pub const Counter = struct {
     }
 };
 
-export fn entrypoint(input: [*]u8) callconv(.c) u64 {
+fn entrypointImpl(input: [*]u8) callconv(.c) u64 {
     return vexor.entrypoint.run(input, Counter);
+}
+
+comptime {
+    // Export the sBPF `entrypoint` ONLY when building the program object itself
+    // (a dynamic library, output_mode == .Lib). When this module is imported by
+    // the host IDL generator (an executable) the export is omitted — so the
+    // sbf-gated dispatch path (`Counter.process` -> PDA syscalls) is not pulled
+    // into a native build, and vanilla Zig 0.15.2 can walk `program_idl`. The
+    // emitted on-chain object is byte-identical (same `entrypointImpl`), so the
+    // conformance CU anchor (1776) is unaffected.
+    if (builtin.output_mode == .Lib) {
+        @export(&entrypointImpl, .{ .name = "entrypoint" });
+    }
 }

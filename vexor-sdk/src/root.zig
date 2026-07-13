@@ -24,6 +24,7 @@ const std = @import("std");
 pub const sol = @import("solana_program_sdk");
 
 pub const accounts = @import("accounts.zig");
+pub const idl = @import("idl.zig");
 pub const entrypoint = @import("entrypoint.zig");
 pub const borsh = @import("borsh.zig");
 pub const pda = @import("pda.zig");

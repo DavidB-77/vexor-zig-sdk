@@ -92,6 +92,14 @@ pub fn Accounts(comptime schema: []const Field) type {
     return struct {
         pub const Bound = Self;
 
+        /// The comptime schema this validator was generated from, retained so
+        /// out-of-band tooling (notably `idl.zig`) can walk the exact account
+        /// names + constraints the runtime enforces — making the generated
+        /// validator the single source of truth for the emitted IDL. This is a
+        /// comptime-only declaration: it is never referenced at runtime and is
+        /// stripped from the on-chain object, so it adds zero CU.
+        pub const account_schema = schema;
+
         /// Positionally bind `ctx.accounts[0..N]` to the schema fields and run
         /// every comptime-selected constraint. Returns the typed struct on
         /// success, or the first `Error` encountered.

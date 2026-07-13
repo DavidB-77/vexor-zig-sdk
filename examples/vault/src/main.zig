@@ -9,6 +9,7 @@
 //!
 //! Vault account layout (16 bytes): [8-byte discriminator "VAULTV01"][u64 balance LE].
 
+const builtin = @import("builtin");
 const vexor = @import("vexor_sdk");
 const PublicKey = vexor.PublicKey;
 
@@ -45,6 +46,50 @@ const WithdrawAccounts = vexor.accounts.Accounts(&.{
     .{ .name = "authority", .constraint = .{ .is_signer = true, .is_writable = true } },
     .{ .name = "recipient", .constraint = .{ .is_writable = true } },
 });
+
+/// IDL manifest (Phase C). Unlike counter, the `vault` account carries an
+/// explicit 8-byte ASCII discriminator ("VAULTV01") — emitted verbatim as the
+/// account `discriminator` bytes (NOT an Anchor sha256 hash). Single source of
+/// truth: references the real `Tag`, `*Args`, `*Accounts`, and PDA seeds.
+///
+/// The on-chain layout is [8-byte "VAULTV01"][u64 balance]. The IDL `Layout`
+/// below describes the payload AFTER the tag (just `{ balance: u64 }`); the tag
+/// itself is reported separately as the account `discriminator`.
+const VaultState = struct { balance: u64 };
+
+pub const program_idl: vexor.idl.Idl = .{
+    .name = "vault",
+    .version = "0.1.0",
+    .address = "Vau1t11111111111111111111111111111111111111",
+    .instructions = &.{
+        .{
+            .name = "deposit",
+            .discriminant = @intFromEnum(Tag.deposit),
+            .Args = DepositArgs,
+            .Accounts = DepositAccounts,
+            // vault is the PDA ["vault", authority] (verified in deposit()).
+            .pdas = &.{.{ .account = "vault", .seeds = &.{
+                .{ .literal = "vault" },
+                .{ .account = "authority" },
+            } }},
+        },
+        .{
+            .name = "withdraw",
+            .discriminant = @intFromEnum(Tag.withdraw),
+            .Args = WithdrawArgs,
+            .Accounts = WithdrawAccounts,
+        },
+    },
+    .accounts = &.{
+        .{ .name = "VaultState", .Layout = VaultState, .discriminator = VAULT_DISCRIMINATOR },
+    },
+    .errors = &.{
+        .{ .code = 0, .name = "MissingInstructionTag", .msg = "instruction data was empty" },
+        .{ .code = 1, .name = "BadInstructionTag", .msg = "unknown instruction discriminant" },
+        .{ .code = 2, .name = "VaultPdaMismatch", .msg = "vault is not the PDA for this authority" },
+        .{ .code = 3, .name = "VaultAccountTooSmall", .msg = "vault account data is undersized" },
+    },
+};
 
 pub const Vault = struct {
     pub fn process(ctx: *const vexor.Context) !void {
@@ -88,6 +133,17 @@ pub const Vault = struct {
     }
 };
 
-export fn entrypoint(input: [*]u8) callconv(.c) u64 {
+fn entrypointImpl(input: [*]u8) callconv(.c) u64 {
     return vexor.entrypoint.run(input, Vault);
+}
+
+comptime {
+    // Export the sBPF `entrypoint` ONLY for the on-chain library build (see the
+    // counter example for the full rationale). Host IDL generation imports this
+    // module as an executable, where the export — and its sbf-gated dispatch —
+    // is omitted. The on-chain object is byte-identical, so the vault CU anchor
+    // (1792) is unaffected.
+    if (builtin.output_mode == .Lib) {
+        @export(&entrypointImpl, .{ .name = "entrypoint" });
+    }
 }
