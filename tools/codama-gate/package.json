@@ -1,0 +1,20 @@
+{
+  "name": "vexor-sdk-codama-gate",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Phase D acceptance gate: pipe an SDK-emitted Anchor-0.30 IDL through @codama/nodes-from-anchor -> @codama/renderers-js, and decode a Zig-produced Borsh KAT byte buffer with the generated JS codec, proving cross-language wire compatibility for the new Vec/Option/String types. See README.md 'Phase D' and BUILDING.md/TESTING.md for how this is run (node-based, NOT wired into `zig build` — a separate, explicit gate).",
+  "type": "module",
+  "scripts": {
+    "gate": "node gate.mjs"
+  },
+  "dependencies": {
+    "@codama/nodes-from-anchor": "1.5.2",
+    "@codama/renderers-js": "2.3.0",
+    "codama": "1.9.0"
+  },
+  "devDependencies": {
+    "@solana/kit": "7.0.0",
+    "@solana/program-client-core": "7.0.0",
+    "tsx": "4.23.1"
+  }
+}
