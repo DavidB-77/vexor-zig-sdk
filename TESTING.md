@@ -24,21 +24,22 @@ All commands are core-pinned (`nice -n 19 ionice -c3 taskset -c 28-31`); see
 ```bash
 cd vexor-sdk
 nice -n 19 ionice -c3 taskset -c 28-31 /home/davidb/zig-0.15.2/zig build test --summary all
-# -> Build Summary: 3/3 steps succeeded; 79/79 tests passed
+# -> Build Summary: 3/3 steps succeeded; 110/110 tests passed
 ```
 
 `vexor-sdk/src/root.zig` uses `std.testing.refAllDecls(@This())`, so a single
 `zig build test` pulls in and runs the tests from **every** module. Current
-count: **79 tests** (58 from Phase B + 21 added in Phase C: IDL emission, the
-Solana-native error/return-code model, the Borsh enum-width fix, and the
-declarative `pda_seeds` metadata). The same suite also runs from the repo root
-via `zig build test`.
+count: **110 tests** (79 through Phase C + 31 added in Phase D: variable-length
+Borsh — `Vec`/`Option`/`String` KATs, round-trips, nesting, and negative tests —
+plus the matching IDL type-node tests for `{"vec":...}`/`{"option":...}`/
+`"string"`/`"bytes"`). The same suite also runs from the repo root via
+`zig build test`.
 
 | Module | Tests | What it proves |
 |---|---:|---|
 | `accounts.zig` | 22 | the comptime-safety matrix (below) + `pda_seeds` zero-runtime metadata proof |
-| `borsh.zig` | 19 | round-trip of every supported type + malformed→error + the 1-byte-enum regression tests |
-| `idl.zig` | 12 | Anchor-0.30 IDL emission: parseable JSON + every field cross-checked against the source + sighash KATs (below) |
+| `borsh.zig` | 44 | fixed-type round-trips (Phase B/C, unchanged) + **Phase D**: `Vec<T>`/`Option<T>`/`String` KATs (byte vectors cited against the Borsh reference spec), round-trips incl. nesting (`Vec<String>`, `Option<Vec<u8>>`, a struct mixing all four shapes), zero-copy-decode proofs, and negative tests (truncated, oversized length prefix rejected BEFORE allocating, nested truncation, bad UTF-8, bad `Option` tag) |
+| `idl.zig` | 17 | Anchor-0.30 IDL emission: parseable JSON + every field cross-checked against the source + sighash KATs (below) + **Phase D**: `Vec`/`Option`/`String`/`bytes` IDL type-node snapshots incl. a nested `{"vec":{"option":...}}` composition |
 | `pda.zig` | 7 | find/create/deriveAndVerify + wrong-bump/seed rejection + the two conformance-fixture KATs |
 | `errors.zig` | 6 | the native return-code model: builtin `(code)<<32` values vs `solana-program-error` v3.0.1, `Custom(0)` special case, custom-table resolution, `INVALID_ARGUMENT` fallback |
 | `entrypoint.zig` | 5 | `run()` error→status mapping against a hand-built input region: success 0, builtin codes, 6000-offset `Custom`, unmapped→`INVALID_ARGUMENT` |
@@ -71,13 +72,43 @@ unconstrained; and arity (too-few rejected, surplus ignored).
 
 ### Borsh (`borsh.zig`)
 
-Round-trip for every supported fixed type — unsigned/signed ints at every width
-(incl. negatives / two's-complement), bool, `enum` (u8 and u32 tags), fixed
-arrays, flat and nested structs — plus little-endian byte-order assertions and
-the full **malformed** surface: truncated int/array/struct, empty input, bad enum
-tag, and serialize-into-undersized-buffer. Heap-backed `Vec`/`Option`/`String`
-are intentionally out of scope and `@compileError` at build time (documented
-Phase-C gap).
+**Fixed-size (Phase B/C, unchanged):** round-trip for every supported type —
+unsigned/signed ints at every width (incl. negatives / two's-complement), bool,
+`enum` (u8 tag; u32 is a `@compileError`, the MUST-FIX 5b regression test),
+fixed arrays, flat and nested structs — plus little-endian byte-order
+assertions and the malformed surface: truncated int/array/struct, empty input,
+bad enum tag, serialize-into-undersized-buffer.
+
+**Variable-length (Phase D):** `Vec<T>`/`Option<T>`/`String` — the gap the
+`@compileError` above used to block, closed via `serializedSize`/
+`serializeInto`/`serializeAlloc`/`deserializeAlloc`:
+
+- **KATs cited against the spec** — byte vectors for `Vec<u32>([1,2,3])`,
+  `Vec<u8>`/bytes, `String("hi")`, `Option<u64>::None`/`Some(7)` are hand-derived
+  from the Borsh reference specification (`github.com/near/borsh`, `README.md`
+  "Specification" section, re-verified via `gh`/WebFetch 2026-07-14 — the same
+  rules borsh-rs, and hence Anchor, implement) and asserted byte-for-byte.
+- **Round-trips**, including nesting: `Vec<struct>`, `Vec<String>`,
+  `Option<Vec<u8>>`, and a struct mixing a fixed field + `String` + `Vec<u8>` +
+  `Vec<u32>` + `Option<u64>` all at once.
+- **Zero-copy proof** — a test asserts the decoded `[]const u8`/`String`
+  pointer is literally `bytes[offset..]` of the INPUT slice (`@intFromPtr`
+  equality), not a fresh allocation — the on-chain-idiom claim made in the
+  module doc comment, checked, not just asserted in prose.
+- **Negative tests**: truncated mid-element, an oversized/malicious length
+  prefix rejected via `minEncodedSize` BEFORE any `allocator.alloc` call (so a
+  `Vec<u32>` declaring `len = 0xFFFFFFFF` against an 8-byte buffer never
+  reaches the allocator), nested truncation (`Vec<String>` whose second
+  element's `String` is truncated), invalid UTF-8 in a `String`, and an
+  `Option` tag byte other than 0/1.
+- **`isFixedSize`/`sizeOf` gating** — `sizeOf`/`serialize`/`deserialize` still
+  `@compileError` on any type containing `Vec`/`Option`/`String` (loud, never
+  silent); `isFixedSize` is the predicate that gate is built on, itself tested.
+
+See `vexor-sdk/src/borsh.zig`'s module doc comment for the full wire-format
+citation and the allocation-story rationale (why decode is zero-allocation for
+`bytes`/`String`/`Option`-of-fixed, and the documented decode-error
+partial-allocation trade-off for `Vec<T>` where `T` itself allocates).
 
 ### PDA (`pda.zig`)
 
@@ -119,6 +150,12 @@ dispatch inputs — so the IDL cannot silently drift from behavior:
 - **sighash KATs** — `anchorInstructionDiscriminator("initialize")` ==
   `[175,175,109,31,13,152,155,237]` and `anchorAccountDiscriminator("NewAccount")`
   == `[176,95,4,118,91,177,125,232]` (verified Anchor vectors).
+- **Phase D type-node snapshots** — a `String` field emits the bare `"string"`
+  primitive; `[]const u8` emits `"bytes"` (NOT `{"array":["u8",N]}` — that
+  stays reserved for fixed `[N]u8`); `[]const u32` emits `{"vec":"u32"}`;
+  `?PublicKey` emits `{"option":"pubkey"}`; and a `[]const ?u32` field composes
+  to `{"vec":{"option":"u32"}}`, proving the mapper nests correctly, not just
+  handles each shape in isolation.
 
 Beyond the unit tests, `zig build idl` itself is a gate: `tools/idlgen.zig`
 re-parses the JSON it writes for each REAL example and fails the build on any
@@ -179,6 +216,7 @@ activity; see `BUILDING.md` §5):
 nice -n 19 ionice -c3 taskset -c 28-31 /home/davidb/zig-0.15.2/zig build idl
 # -> idlgen: wrote .../examples/counter/idl.json (... bytes), validated 2 instruction(s) against source
 # -> idlgen: wrote .../examples/vault/idl.json   (... bytes), validated 2 instruction(s) against source
+# -> idlgen: wrote .../examples/memo/idl.json    (... bytes), validated 1 instruction(s) against source
 ```
 
 For each example, `tools/idlgen.zig` emits the IDL, then **re-parses the bytes it
@@ -208,7 +246,36 @@ This asserts the exact 0.30-shape fields a hand-rolled or IDL-driven TS client
 needs to encode an instruction (a non-empty `discriminator` byte array,
 `writable`/`signer` per account, arg name/type, PDA seeds, the
 `accounts[]`→`types[]` layout split, and 6000-offset error codes). It does NOT
-run Codama itself — that (npm-installed) acceptance gate is planned for Phase D.
+run Codama itself — that acceptance gate is §4 below (Phase D, now built).
+
+---
+
+## 4. Codama gate — `tools/codama-gate` (Phase D, npm-based, NOT wired into `zig build`)
+
+Closes the gap the Phase-C roadmap explicitly left open ("Codama consumption is
+NOT yet gated... treat 'a Codama client can consume this' as designed-for, not
+proven"). Scoped to `examples/memo`'s new types (`String`/`Vec<u8>`/`Vec<u32>`/
+`Option<pubkey>`) since those are what Phase D adds.
+
+```bash
+/home/davidb/zig-0.15.2/zig build codama-fixture   # writes tools/codama-gate/fixture.bin
+cd tools/codama-gate && npm install && npm run gate
+```
+
+Three checks (see `BUILDING.md` §6 for the full breakdown and package
+versions): (1) `rootNodeFromAnchor` produces the predicted Codama node shapes
+for every new IDL type token; (2) `renderVisitor` renders a full Solana Kit TS
+client without throwing; (3) `decode-check.mts` decodes a REAL Borsh byte
+buffer this SDK's own `vexor.borsh.serializeAlloc` wrote
+(`tools/codama_fixture.zig`) using the **Codama-generated** decoder and asserts
+every field matches — Zig encode → Codama/JS decode, byte-for-byte. All three
+passed as of this phase (`codama-gate: ALL CHECKS PASSED`), using
+`@codama/nodes-from-anchor@1.5.2`, `@codama/renderers-js@2.3.0`,
+`codama@1.9.0` (current latest on npm, re-verified 2026-07-14).
+
+Not run as part of `zig build test`/`zig build idl` (it needs `npm install`,
+which the Zig build steps deliberately never do) — run it explicitly, or wire
+it into CI as its own job.
 
 ---
 

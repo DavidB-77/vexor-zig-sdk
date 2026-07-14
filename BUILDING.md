@@ -14,7 +14,7 @@ common failure here, so it is called out explicitly for every command.
 
 | Compiler | Path | Version | Targets | Used for |
 |---|---|---|---|---|
-| **solana-zig** (patched fork) | `./solana-program-sdk-zig/solana-zig/zig` | 0.16.0 | `sbf-solana` (on-chain) **and** native | Building the on-chain `.so` programs (`hello/`, `examples/counter`, `examples/vault`) |
+| **solana-zig** (patched fork) | `./solana-program-sdk-zig/solana-zig/zig` | 0.16.0 | `sbf-solana` (on-chain) **and** native | Building the on-chain `.so` programs (`hello/`, `examples/counter`, `examples/vault`, `examples/memo`) |
 | **vanilla Zig** | `/home/davidb/zig-0.15.2/zig` | 0.15.2 | native only | Host unit tests (`vexor-sdk`) and the `zbpf` conformance runners (`conformance/`) |
 
 The patched compiler is installed on demand (it is **not** vendored — the
@@ -61,19 +61,23 @@ nice -n 19 ionice -c3 taskset -c 28-31 ../solana-program-sdk-zig/solana-zig/zig 
 readelf -h zig-out/lib/hello_zig.so | grep Machine        # expect 0x107 (EM_SBF)
 ```
 
-## 2. `examples/counter` and `examples/vault` — real SDK programs (solana-zig)
+## 2. `examples/counter`, `examples/vault`, `examples/memo` — real SDK programs (solana-zig)
 
-Both import `vexor-sdk` (which transitively imports the base `solana_program_sdk`)
-and compile to an sBPF `.so`.
+All three import `vexor-sdk` (which transitively imports the base
+`solana_program_sdk`) and compile to an sBPF `.so`. `memo` (Phase D) is the one
+that exercises the new variable-length Borsh surface (`String`/`Vec<u8>`/
+`Vec<u32>`/`Option<pubkey>`) on the real on-chain dispatch path.
 
 ```bash
 ZIG=../../solana-program-sdk-zig/solana-zig/zig
 
 cd examples/counter && nice -n 19 ionice -c3 taskset -c 28-31 $ZIG build && cd ../..
 cd examples/vault   && nice -n 19 ionice -c3 taskset -c 28-31 $ZIG build && cd ../..
+cd examples/memo    && nice -n 19 ionice -c3 taskset -c 28-31 $ZIG build && cd ../..
 
 readelf -h examples/counter/zig-out/lib/counter.so | grep Machine   # 0x107 (EM_SBF)
 readelf -h examples/vault/zig-out/lib/vault.so     | grep Machine   # 0x107 (EM_SBF)
+readelf -h examples/memo/zig-out/lib/memo.so       | grep Machine   # 0x107 (EM_SBF)
 ```
 
 The solana-zig backend prints a handful of `'-store-imm'/'-jmp-ext' is not a
@@ -89,6 +93,14 @@ Whenever you rebuild an example program, refresh its fixture copy:
 cp examples/counter/zig-out/lib/counter.so conformance/counter.so
 cp examples/vault/zig-out/lib/vault.so     conformance/vault.so
 ```
+
+`memo` does **not** have a zbpf conformance runner yet (no `run_memo.zig`,
+no checked-in CU anchor) — deferred; its correctness is instead proven by the
+110 host unit tests (byte-level Borsh/IDL KATs), the `zig build idl` gate, a
+real solana-zig sBPF `.so` build (§2 above), and the Codama decode gate (§6
+below). Adding a `run_memo.zig` alongside `run_counter.zig`/`run_vault.zig` is
+a cheap Phase-D.1 follow-on, not required for the variable-length-Borsh gap
+this phase closes.
 
 ## 3. `vexor-sdk` host tests (vanilla 0.15.2)
 
@@ -127,7 +139,7 @@ reification.
 ```bash
 cd /home/davidb/zig-solana-sdk-spike
 nice -n 19 ionice -c3 taskset -c 28-31 /home/davidb/zig-0.15.2/zig build idl
-# -> examples/counter/idl.json, examples/vault/idl.json  (regenerated + validated)
+# -> examples/counter/idl.json, examples/vault/idl.json, examples/memo/idl.json (regenerated + validated)
 ```
 
 The root `build.zig` builds the generic `tools/idlgen.zig` once per example (with
@@ -151,8 +163,52 @@ emitted JSON against the program's comptime manifest. The run has side effects
 Optional client-side smoke (needs `node`; installs nothing):
 
 ```bash
-nice -n 19 taskset -c 28-31 node tools/idl_smoke.mjs examples/counter/idl.json examples/vault/idl.json
+nice -n 19 taskset -c 28-31 node tools/idl_smoke.mjs examples/counter/idl.json examples/vault/idl.json examples/memo/idl.json
 ```
+
+## 6. Codama gate (Phase D) — the previously "designed-for, not proven" acceptance gate
+
+Phase C's roadmap named this the missing piece: "pipe `idl.json` through
+`@codama/nodes-from-anchor` `rootNodeFromAnchor()` → `renderers-js` in CI and
+decode a real account with the generated client." Phase D builds it, scoped to
+`examples/memo`'s new Vec/Option/String/bytes types (the ones this phase adds).
+It is **node/npm tooling, not Zig** — deliberately NOT wired into `zig build`;
+run it explicitly:
+
+```bash
+# 1. Emit a real Borsh-encoded fixture with THIS SDK (vanilla 0.15.2, host):
+nice -n 19 ionice -c3 taskset -c 28-31 /home/davidb/zig-0.15.2/zig build codama-fixture
+# -> tools/codama-gate/fixture.bin
+
+# 2. Install the gate's npm deps (once) and run it:
+cd tools/codama-gate
+nice -n 19 ionice -c3 taskset -c 28-31 npm install
+nice -n 19 ionice -c3 taskset -c 28-31 npm run gate
+```
+
+Three checks, each failing the gate (non-zero exit) on any drift:
+
+1. `rootNodeFromAnchor(examples/memo/idl.json)` produces the exact Codama node
+   shapes predicted for our IDL's new type tokens: `sizePrefixTypeNode` (u32 LE
+   prefix) wrapping `stringTypeNode`/`bytesTypeNode` for `"string"`/`"bytes"`,
+   `arrayTypeNode` + `prefixedCountNode` for `{"vec":T}`, `optionTypeNode` (u8
+   prefix) for `{"option":T}`.
+2. `@codama/renderers-js`'s `renderVisitor` renders a full Solana Kit TS client
+   from the converted root node without throwing.
+3. `decode-check.mts` decodes `fixture.bin` — bytes THIS SDK's own
+   `vexor.borsh.serializeAlloc` wrote (`tools/codama_fixture.zig`) — with the
+   **Codama-generated** `getPostMemoInstructionDataDecoder()`, and asserts
+   every field (`text`, `tags`, `scores`, `referrer`) matches what was encoded.
+   This is the strongest form of the acceptance bar: real Zig-encoded bytes,
+   decoded by real Codama-generated JS, values compared.
+
+`npm install` resolves `@codama/nodes-from-anchor@1.5.2`,
+`@codama/renderers-js@2.3.0`, `codama@1.9.0` (current latest as of 2026-07-14,
+verified via the npm registry — see the package.json for the pin) plus
+`@solana/kit`/`@solana/program-client-core`/`tsx` (dev-only, needed to execute
+the rendered TypeScript). `node_modules/`, the rendered client
+(`.rendered/`), and `fixture.bin` are all gitignored — regenerate them with the
+two commands above.
 
 ---
 
@@ -164,13 +220,17 @@ nice -n 19 taskset -c 28-31 node tools/idl_smoke.mjs examples/counter/idl.json e
 # 1. example programs (0.16) -> .so
 (cd examples/counter && ../../solana-program-sdk-zig/solana-zig/zig build)
 (cd examples/vault   && ../../solana-program-sdk-zig/solana-zig/zig build)
-# 2. refresh conformance fixtures
+(cd examples/memo    && ../../solana-program-sdk-zig/solana-zig/zig build)
+# 2. refresh conformance fixtures (counter/vault only — memo has no runner yet)
 cp examples/counter/zig-out/lib/counter.so conformance/counter.so
 cp examples/vault/zig-out/lib/vault.so     conformance/vault.so
-# 3. host tests (0.15.2)
+# 3. host tests (0.15.2) — 110/110 as of Phase D
 (cd vexor-sdk && /home/davidb/zig-0.15.2/zig build test)
 # 4. conformance (0.15.2)
 (cd conformance && /home/davidb/zig-0.15.2/zig build conformance)
 # 5. IDL emit + validation (0.15.2, from repo root)
 /home/davidb/zig-0.15.2/zig build idl
+# 6. Codama gate (Phase D, optional but recommended — needs node/npm)
+/home/davidb/zig-0.15.2/zig build codama-fixture
+(cd tools/codama-gate && npm install && npm run gate)
 ```
