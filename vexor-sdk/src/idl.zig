@@ -47,11 +47,17 @@ const std = @import("std");
 
 const accounts = @import("accounts.zig");
 const errors = @import("errors.zig");
+const borsh = @import("borsh.zig");
 
 // The PublicKey type used to detect a `pubkey` IDL type. Imported via the same
 // base SDK the rest of vexor-sdk uses.
 const sol = @import("solana_program_sdk");
 const PublicKey = sol.public_key.PublicKey;
+
+// The nominal `String` type (Phase D) used to detect the IDL `"string"` type,
+// distinct from a raw `Vec<u8>`/`[]const u8` (-> `"bytes"`). See borsh.zig's
+// module doc comment for why the two need separate Zig types.
+const String = borsh.String;
 
 /// Re-exports so a program manifest needs only `vexor.idl.*`.
 pub const Seed = accounts.Seed;
@@ -159,26 +165,45 @@ pub const Idl = struct {
 // ---------------------------------------------------------------------------
 // Comptime Zig-type -> IDL-type mapping.
 //
-// Supported (the SDK's current fixed-size Borsh surface): unsigned/signed ints
-// (8..128 bits), bool, PublicKey (-> "pubkey", lowercase per 0.30), enum(u8)
-// (-> "u8" on the wire), fixed arrays (-> {"array":[T,N]}), nested structs
-// (-> {"defined":{"name":"Foo"}}). Any other type raises a `@compileError`
-// naming the type — unsupported types are LOUD, never silently skipped.
+// Fixed-size: unsigned/signed ints (8..128 bits), bool, PublicKey (->
+// "pubkey", lowercase per 0.30), enum(u8) (-> "u8" on the wire), fixed arrays
+// (-> {"array":[T,N]}), nested structs (-> {"defined":{"name":"Foo"}}).
+//
+// Variable-length (Phase D, mirrors borsh.zig's Zig-type mapping and the
+// Codama v01-bridge node encodings documented in the framework-compatibility
+// study §5b — `sizePrefixTypeNode`+u32-LE for Vec/bytes/string,
+// `optionTypeNode`+u8 tag for Option):
+//   `[]const T`/`[]T`, T != u8  -> {"vec": <T>}      (borsh.Vec-shaped slice)
+//   `[]const u8`/`[]u8`         -> "bytes"           (Borsh Vec<u8>, no UTF-8 requirement)
+//   `borsh.String`              -> "string"          (u32 LE byte-len + UTF-8; distinct
+//                                                       Zig type from `[]const u8` so the
+//                                                       two don't collide on this mapping)
+//   `?T`                        -> {"option": <T>}   (u8 tag: 0 = None, 1 = Some)
+//
+// Any other type raises a `@compileError` naming the type — unsupported types
+// are LOUD, never silently skipped.
 //
 // NOTE on `[N]u8`: it maps to {"array":["u8",N]}, NOT the IDL `"bytes"` type.
 // `"bytes"` is a Borsh `Vec<u8>` — 4-byte length prefix + data — whereas a Zig
 // `[N]u8` is a FIXED array with NO length prefix (exactly N raw bytes).
 // Emitting `"bytes"` would tell a client to length-prefix and corrupt the
-// layout, so the array form is the only faithful mapping.
+// layout, so the array form is the only faithful mapping for a FIXED array;
+// `[]const u8` (a slice, not an array) is the one that means `Vec<u8>` and
+// gets `"bytes"`.
 // ---------------------------------------------------------------------------
 
 /// Write the IDL type token for `T` as a JSON value (a bare string for
-/// primitives, or an object for arrays/defined types). Nested struct types are
-/// referenced by name and must be registered in the manifest's `types` or
-/// `accounts` (their layout node in `types[]` is what clients decode with).
+/// primitives, or an object for arrays/vec/option/defined types). Nested
+/// struct types are referenced by name and must be registered in the
+/// manifest's `types` or `accounts` (their layout node in `types[]` is what
+/// clients decode with).
 fn writeTypeJson(comptime T: type, writer: anytype) !void {
     if (comptime T == PublicKey) {
         try writer.writeAll("\"pubkey\""); // 0.30 renamed publicKey -> pubkey
+        return;
+    }
+    if (comptime T == String) {
+        try writer.writeAll("\"string\"");
         return;
     }
     switch (@typeInfo(T)) {
@@ -194,7 +219,7 @@ fn writeTypeJson(comptime T: type, writer: anytype) !void {
         .@"enum" => |e| {
             // Borsh enum = 1-byte ordinal (borsh.zig enforces enum(u8)); on the
             // wire it is a u8. Emitting a defined enum type (with variants) is
-            // deferred until borsh.zig grows data-enum support (Phase C.2).
+            // deferred until borsh.zig grows data-enum support (Phase E).
             if (e.tag_type != u8) @compileError("idl: enum " ++ @typeName(T) ++ " must have a u8 tag (Borsh 1-byte ordinal)");
             try writer.writeAll("\"u8\"");
         },
@@ -204,12 +229,32 @@ fn writeTypeJson(comptime T: type, writer: anytype) !void {
             try writeTypeJson(a.child, writer);
             try writer.print(",{d}]}}", .{a.len});
         },
+        .optional => |o| {
+            // {"option": <T>} — u8 tag (0 = None, 1 = Some) + T iff Some.
+            try writer.writeAll("{\"option\":");
+            try writeTypeJson(o.child, writer);
+            try writer.writeByte('}');
+        },
+        .pointer => |p| {
+            if (p.size != .slice) @compileError("idl: unsupported pointer type " ++ @typeName(T) ++
+                " (only slices map to an IDL type: []const u8 -> \"bytes\", []const T -> {\"vec\":T})");
+            if (p.child == u8) {
+                // Vec<u8> — 0.30's "bytes" primitive (u32 LE length + raw bytes).
+                try writer.writeAll("\"bytes\"");
+            } else {
+                // {"vec": <T>} — u32 LE element count + T-encoded elements.
+                try writer.writeAll("{\"vec\":");
+                try writeTypeJson(p.child, writer);
+                try writer.writeByte('}');
+            }
+        },
         .@"struct" => {
             // 0.30 defined-type reference shape: {"defined":{"name":"Foo"}}.
             try writer.print("{{\"defined\":{{\"name\":\"{s}\"}}}}", .{shortTypeName(T)});
         },
         else => @compileError("idl: unsupported type " ++ @typeName(T) ++
-            " (supported: ints, bool, PublicKey, enum(u8), fixed arrays, nested structs)"),
+            " (supported: ints, bool, PublicKey, enum(u8), fixed arrays, nested structs, " ++
+            "[]const T slices (vec/bytes), ?T (option), borsh.String)"),
     }
 }
 
@@ -690,4 +735,118 @@ test "idl: anchor sighash discriminators match the verified Anchor vectors" {
 
 test "idl: shortTypeName strips the module qualifier" {
     try testing.expectEqualStrings("TestState", shortTypeName(TestState));
+}
+
+// =============================================================================
+// Phase D: IDL type nodes for variable-length Borsh (Vec/Option/String/bytes).
+// Mirrors the framework-compatibility study §5b Codama node encodings:
+// sizePrefixTypeNode (Vec/bytes/string, u32 LE) and optionTypeNode (u8 tag).
+// =============================================================================
+
+const MemoArgs = struct {
+    text: String,
+    tags: []const u8,
+    scores: []const u32,
+    referrer: ?PublicKey,
+};
+
+const memo_idl: Idl = .{
+    .name = "memotest",
+    .address = "MeMo1111111111111111111111111111111111111111",
+    .instructions = &.{
+        .{
+            .name = "post_memo",
+            .discriminator = &.{0},
+            .Args = MemoArgs,
+            .Accounts = accounts.Accounts(&.{.{ .name = "authority", .constraint = .{ .is_signer = true } }}),
+        },
+    },
+};
+
+test "idl: String field maps to the bare \"string\" primitive" {
+    const json = try toOwnedJson(memo_idl, testing.allocator);
+    defer testing.allocator.free(json);
+    const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, json, .{});
+    defer parsed.deinit();
+    const args = parsed.value.object.get("instructions").?.array.items[0].object.get("args").?.array;
+    try testing.expectEqualStrings("text", args.items[0].object.get("name").?.string);
+    try testing.expectEqualStrings("string", args.items[0].object.get("type").?.string);
+}
+
+test "idl: []const u8 field maps to the bare \"bytes\" primitive (Vec<u8>, not a fixed array)" {
+    const json = try toOwnedJson(memo_idl, testing.allocator);
+    defer testing.allocator.free(json);
+    const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, json, .{});
+    defer parsed.deinit();
+    const args = parsed.value.object.get("instructions").?.array.items[0].object.get("args").?.array;
+    try testing.expectEqualStrings("tags", args.items[1].object.get("name").?.string);
+    try testing.expectEqualStrings("bytes", args.items[1].object.get("type").?.string);
+}
+
+test "idl: []const u32 field maps to {\"vec\":\"u32\"}" {
+    const json = try toOwnedJson(memo_idl, testing.allocator);
+    defer testing.allocator.free(json);
+    const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, json, .{});
+    defer parsed.deinit();
+    const args = parsed.value.object.get("instructions").?.array.items[0].object.get("args").?.array;
+    try testing.expectEqualStrings("scores", args.items[2].object.get("name").?.string);
+    const t = args.items[2].object.get("type").?;
+    try testing.expect(t == .object);
+    try testing.expectEqualStrings("u32", t.object.get("vec").?.string);
+}
+
+test "idl: ?PublicKey field maps to {\"option\":\"pubkey\"}" {
+    const json = try toOwnedJson(memo_idl, testing.allocator);
+    defer testing.allocator.free(json);
+    const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, json, .{});
+    defer parsed.deinit();
+    const args = parsed.value.object.get("instructions").?.array.items[0].object.get("args").?.array;
+    try testing.expectEqualStrings("referrer", args.items[3].object.get("name").?.string);
+    const t = args.items[3].object.get("type").?;
+    try testing.expect(t == .object);
+    try testing.expectEqualStrings("pubkey", t.object.get("option").?.string);
+}
+
+test "idl: nested {\"vec\":{\"option\":...}} composes for a Vec<Option<T>>-shaped field" {
+    const NestArgs = struct { items: []const ?u32 };
+    const P: Idl = .{
+        .name = "nest",
+        .address = "Nest111111111111111111111111111111111111111",
+        .instructions = &.{.{
+            .name = "go",
+            .discriminator = &.{1},
+            .Args = NestArgs,
+            .Accounts = accounts.Accounts(&.{}),
+        }},
+    };
+    const json = try toOwnedJson(P, testing.allocator);
+    defer testing.allocator.free(json);
+    const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, json, .{});
+    defer parsed.deinit();
+    const t = parsed.value.object.get("instructions").?.array.items[0].object.get("args").?.array.items[0].object.get("type").?;
+    try testing.expect(t == .object);
+    const vec_elem = t.object.get("vec").?;
+    try testing.expect(vec_elem == .object);
+    try testing.expectEqualStrings("u32", vec_elem.object.get("option").?.string);
+}
+
+test "idl: a Vec<String>-typed account field round-trips through a types[] node" {
+    const TagList = struct { tags: []const String };
+    const P: Idl = .{
+        .name = "taglist",
+        .address = "TagL1111111111111111111111111111111111111111",
+        .instructions = &.{},
+        .accounts = &.{.{ .name = "TagList", .Layout = TagList, .discriminator = null }},
+    };
+    const json = try toOwnedJson(P, testing.allocator);
+    defer testing.allocator.free(json);
+    const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, json, .{});
+    defer parsed.deinit();
+    const t = parsed.value.object.get("types").?.array.items[0].object;
+    try testing.expectEqualStrings("TagList", t.get("name").?.string);
+    const field = t.get("type").?.object.get("fields").?.array.items[0].object;
+    try testing.expectEqualStrings("tags", field.get("name").?.string);
+    const ft = field.get("type").?;
+    try testing.expect(ft == .object);
+    try testing.expectEqualStrings("string", ft.object.get("vec").?.string);
 }
