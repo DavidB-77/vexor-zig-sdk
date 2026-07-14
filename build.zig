@@ -58,6 +58,8 @@ pub fn build(b: *std.Build) void {
     const examples = [_]Example{
         .{ .name = "counter", .main = "examples/counter/src/main.zig", .out = "examples/counter/idl.json" },
         .{ .name = "vault", .main = "examples/vault/src/main.zig", .out = "examples/vault/idl.json" },
+        // Phase D: exercises the new Vec/String/Option IDL type nodes.
+        .{ .name = "memo", .main = "examples/memo/src/main.zig", .out = "examples/memo/idl.json" },
     };
 
     for (examples) |ex| {
@@ -89,6 +91,26 @@ pub fn build(b: *std.Build) void {
 
         idl_step.dependOn(&run.step);
     }
+
+    // Phase D: emit the Codama-gate fixture (a real Borsh-encoded byte buffer
+    // for examples/memo's instruction shape) that tools/codama-gate/decode-
+    // check.mts decodes with the Codama-*generated* JS codec — see
+    // tools/codama_fixture.zig for the full rationale.
+    const fixture_mod = b.createModule(.{
+        .root_source_file = b.path("tools/codama_fixture.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    fixture_mod.addImport("vexor_sdk", vexor_mod);
+    const fixture_exe = b.addExecutable(.{
+        .name = "codama-fixture",
+        .root_module = fixture_mod,
+    });
+    const run_fixture = b.addRunArtifact(fixture_exe);
+    run_fixture.addArg(b.pathFromRoot("tools/codama-gate/fixture.bin"));
+    run_fixture.has_side_effects = true;
+    const fixture_step = b.step("codama-fixture", "Emit tools/codama-gate/fixture.bin (a real Borsh-encoded byte buffer for the Codama decode gate)");
+    fixture_step.dependOn(&run_fixture.step);
 
     // Convenience: `zig build test` from the repo root runs the same vexor-sdk
     // host unit suite as `cd vexor-sdk && zig build test` (the canonical entry

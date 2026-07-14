@@ -1,0 +1,21 @@
+{
+  "address":"Memo111111111111111111111111111111111111111",
+  "metadata":{"name":"memo","version":"0.1.0","spec":"0.1.0","description":""},
+  "instructions":[
+    {"name":"post_memo","discriminator":[0],"accounts":[{"name":"authority","writable":false,"signer":true},{"name":"memo","writable":true,"signer":false,"pda":{"seeds":[{"kind":"const","value":[109,101,109,111]},{"kind":"account","path":"authority"}]}}],"args":[{"name":"text","type":"string"},{"name":"tags","type":"bytes"},{"name":"scores","type":{"vec":"u32"}},{"name":"referrer","type":{"option":"pubkey"}}]}
+  ],
+  "accounts":[
+    {"name":"MemoState","discriminator":[]}
+  ],
+  "types":[
+    {"name":"MemoState","type":{"kind":"struct","fields":[{"name":"count","type":"u64"},{"name":"last_text_len","type":"u32"},{"name":"last_score_sum","type":"u64"},{"name":"has_referrer","type":"bool"},{"name":"digest","type":{"array":["u8",32]}}]}}
+  ],
+  "events":[],
+  "errors":[
+    {"code":6000,"name":"MissingInstructionTag","msg":"instruction data was empty"},
+    {"code":6001,"name":"BadInstructionTag","msg":"unknown instruction discriminant"},
+    {"code":6002,"name":"MemoPdaMismatch","msg":"memo is not the PDA for this authority"},
+    {"code":6003,"name":"MemoAccountTooSmall","msg":"memo account data is undersized"}
+  ],
+  "constants":[]
+}
