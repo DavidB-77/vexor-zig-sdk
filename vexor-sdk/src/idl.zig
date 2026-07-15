@@ -340,7 +340,13 @@ fn writeInstructionAccounts(comptime ix: Instruction, writer: anytype) !void {
             field.constraint.is_writable,
             field.constraint.is_signer,
         });
-        if (field.constraint.pda_seeds) |seeds| {
+        // Phase E, item 1.6: prefer the ENFORCED `seeds` constraint over the
+        // metadata-only `pda_seeds` when both are present (a schema should
+        // not usually declare both, but if it does, the enforced one is the
+        // one actually true at runtime) — `pda_seeds` is retained only for
+        // schemas that haven't migrated yet.
+        const preferred_seeds: ?[]const Seed = if (field.constraint.seeds) |s| s else field.constraint.pda_seeds;
+        if (preferred_seeds) |seeds| {
             try writer.writeAll(",\"pda\":{\"seeds\":[");
             inline for (seeds, 0..) |seed, si| {
                 if (si != 0) try writer.writeByte(',');
@@ -358,6 +364,14 @@ fn writeInstructionAccounts(comptime ix: Instruction, writer: anytype) !void {
                 }
             }
             try writer.writeAll("]}");
+        }
+        // Phase E, item 1.6: `has_one` -> Anchor's account-level `relations`
+        // IDL field (account-level `has_one` linkage), now that the
+        // constraint DSL actually enforces it.
+        if (field.constraint.has_one) |ho| {
+            try writer.writeAll(",\"relations\":[");
+            try writeJsonString(ho.target, writer);
+            try writer.writeByte(']');
         }
         try writer.writeByte('}');
     }
@@ -745,6 +759,53 @@ test "idl: PDA seeds come from the account_schema (const + account kinds)" {
     try testing.expectEqual(@as(i64, 's'), seeds.items[0].object.get("value").?.array.items[0].integer);
     try testing.expectEqualStrings("account", seeds.items[1].object.get("kind").?.string);
     try testing.expectEqualStrings("authority", seeds.items[1].object.get("path").?.string);
+}
+
+test "idl: enforced `seeds` is preferred over metadata-only `pda_seeds` when both are set" {
+    const P: Idl = .{
+        .name = "seedpref",
+        .address = "SdP11111111111111111111111111111111111111111",
+        .instructions = &.{.{
+            .name = "go",
+            .discriminator = &.{0},
+            .Args = struct {},
+            .Accounts = accounts.Accounts(&.{.{ .name = "state", .constraint = .{
+                .pda_seeds = &.{.{ .literal = "old" }},
+                .seeds = &.{.{ .literal = "new" }},
+            } } }),
+        }},
+    };
+    const json = try toOwnedJson(P, testing.allocator);
+    defer testing.allocator.free(json);
+    const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, json, .{});
+    defer parsed.deinit();
+    const seeds = parsed.value.object.get("instructions").?.array.items[0].object.get("accounts").?.array.items[0].object.get("pda").?.object.get("seeds").?.array;
+    // "new" = [110,101,119], NOT "old" = [111,108,100].
+    try testing.expectEqual(@as(i64, 'n'), seeds.items[0].object.get("value").?.array.items[0].integer);
+}
+
+test "idl: has_one emits Anchor's account-level \"relations\" field" {
+    const P: Idl = .{
+        .name = "rel",
+        .address = "Rel1111111111111111111111111111111111111111",
+        .instructions = &.{.{
+            .name = "go",
+            .discriminator = &.{0},
+            .Args = struct {},
+            .Accounts = accounts.Accounts(&.{
+                .{ .name = "authority", .constraint = .{} },
+                .{ .name = "vault", .constraint = .{ .has_one = .{ .target = "authority", .data_offset = 0 } } },
+            }),
+        }},
+    };
+    const json = try toOwnedJson(P, testing.allocator);
+    defer testing.allocator.free(json);
+    const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, json, .{});
+    defer parsed.deinit();
+    const accts = parsed.value.object.get("instructions").?.array.items[0].object.get("accounts").?.array;
+    try testing.expect(accts.items[0].object.get("relations") == null); // authority itself has no has_one
+    const relations = accts.items[1].object.get("relations").?.array;
+    try testing.expectEqualStrings("authority", relations.items[0].string);
 }
 
 test "idl: accounts[] carry only {name,discriminator}; layout is a types[] node" {

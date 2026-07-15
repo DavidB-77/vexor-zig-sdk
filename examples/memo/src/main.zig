@@ -114,7 +114,7 @@ pub const Memo = struct {
     }
 
     fn postMemo(ctx: *const vexor.Context, payload: []const u8) !void {
-        const accts = try PostMemoAccounts.parse(ctx);
+        const accts = try PostMemoAccounts.parse(ctx, .{});
 
         // The one call that decodes String + Vec<u8> + Vec<u32> + Option<pubkey>
         // together. Only `scores` (Vec<u32>, non-u8 element) touches the

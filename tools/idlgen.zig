@@ -98,8 +98,13 @@ fn validate(gpa: std.mem.Allocator, json: []const u8) !void {
             try expectStr(jacc.get("name").?.string, field.name);
             if (jacc.get("signer").?.bool != field.constraint.is_signer) return error.SignerFlagMismatch;
             if (jacc.get("writable").?.bool != field.constraint.is_writable) return error.MutFlagMismatch;
-            // PDA seeds present exactly when the schema declares them.
-            if ((jacc.get("pda") != null) != (field.constraint.pda_seeds != null)) return error.PdaSeedsMismatch;
+            // PDA seeds present exactly when the schema declares them —
+            // either the ENFORCED `seeds` (Phase E) or the metadata-only
+            // `pda_seeds`; idl.zig prefers `seeds` when both are set (see
+            // its `writeInstructionAccounts`), so the presence check must
+            // match that same "either" logic, not `pda_seeds` alone.
+            const has_pda_seeds = field.constraint.seeds != null or field.constraint.pda_seeds != null;
+            if ((jacc.get("pda") != null) != has_pda_seeds) return error.PdaSeedsMismatch;
         }
 
         // args: names match the Borsh struct field order.

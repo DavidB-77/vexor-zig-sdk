@@ -53,6 +53,39 @@ fn transferData(lamports: u64) [12]u8 {
     return buf;
 }
 
+/// System Program `CreateAccount` instruction data (tag `0`): 4-byte LE tag,
+/// then `lamports:u64, space:u64, owner:[32]u8` — same legacy fixed-field
+/// packing `transferData` uses (NOT Borsh). Used by `accounts.zig`'s `init`
+/// constraint (Phase E, item 1) for a fresh (zero-lamport) target account.
+pub fn createAccountData(lamports: u64, space: u64, owner: PublicKey) [52]u8 {
+    var buf: [52]u8 = undefined;
+    std.mem.writeInt(u32, buf[0..4], 0, .little); // SystemInstruction::CreateAccount
+    std.mem.writeInt(u64, buf[4..12], lamports, .little);
+    std.mem.writeInt(u64, buf[12..20], space, .little);
+    @memcpy(buf[20..52], &owner.bytes);
+    return buf;
+}
+
+/// System Program `Assign` instruction data (tag `1`): 4-byte LE tag, then
+/// `owner:[32]u8`. Used by `init`'s pre-funded-account path (three-CPI
+/// Transfer+Allocate+Assign sequence, since `CreateAccount` itself refuses a
+/// non-zero-lamport target).
+pub fn assignData(owner: PublicKey) [36]u8 {
+    var buf: [36]u8 = undefined;
+    std.mem.writeInt(u32, buf[0..4], 1, .little); // SystemInstruction::Assign
+    @memcpy(buf[4..36], &owner.bytes);
+    return buf;
+}
+
+/// System Program `Allocate` instruction data (tag `8`): 4-byte LE tag, then
+/// `space:u64`. Used by `init`'s pre-funded-account path.
+pub fn allocateData(space: u64) [12]u8 {
+    var buf: [12]u8 = undefined;
+    std.mem.writeInt(u32, buf[0..4], 8, .little); // SystemInstruction::Allocate
+    std.mem.writeInt(u64, buf[4..12], space, .little);
+    return buf;
+}
+
 /// Transfer `lamports` from `from` to `to` via the System Program. `from` must
 /// be a signer (or a PDA signed via `invokeSigned` — use `invokeSigned`
 /// directly for that case). Both accounts must be writable.
@@ -80,6 +113,31 @@ test "cpi: system transfer encoding at boundaries (0 and max)" {
         &.{ 2, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff },
         &transferData(std.math.maxInt(u64)),
     );
+}
+
+test "cpi: createAccount instruction data encoding (tag 0 + lamports + space + owner)" {
+    const owner = PublicKey.from(.{7} ** 32);
+    const data = createAccountData(890_880, 82, owner);
+    var want: [52]u8 = undefined;
+    want[0..4].* = .{ 0, 0, 0, 0 }; // tag 0
+    std.mem.writeInt(u64, want[4..12], 890_880, .little);
+    std.mem.writeInt(u64, want[12..20], 82, .little);
+    @memcpy(want[20..52], &owner.bytes);
+    try testing.expectEqualSlices(u8, &want, &data);
+}
+
+test "cpi: assign instruction data encoding (tag 1 + owner)" {
+    const owner = PublicKey.from(.{9} ** 32);
+    const data = assignData(owner);
+    var want: [36]u8 = undefined;
+    want[0..4].* = .{ 1, 0, 0, 0 };
+    @memcpy(want[4..36], &owner.bytes);
+    try testing.expectEqualSlices(u8, &want, &data);
+}
+
+test "cpi: allocate instruction data encoding (tag 8 + space)" {
+    const data = allocateData(165);
+    try testing.expectEqualSlices(u8, &.{ 8, 0, 0, 0, 165, 0, 0, 0, 0, 0, 0, 0 }, &data);
 }
 
 test "cpi: system program id" {

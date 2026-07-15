@@ -123,7 +123,7 @@ pub const Counter = struct {
     }
 
     fn increment(ctx: *const vexor.Context, payload: []const u8) !void {
-        const accts = try IncrementAccounts.parse(ctx);
+        const accts = try IncrementAccounts.parse(ctx, .{});
         const args = try vexor.borsh.deserialize(IncrementArgs, payload);
 
         // Runtime substitution guard: prove counter is the PDA for this
@@ -146,7 +146,7 @@ pub const Counter = struct {
     }
 
     fn fund(ctx: *const vexor.Context, payload: []const u8) !void {
-        const accts = try FundAccounts.parse(ctx);
+        const accts = try FundAccounts.parse(ctx, .{});
         const args = try vexor.borsh.deserialize(FundArgs, payload);
         // Typed System-Program transfer CPI (authority -> counter).
         try vexor.cpi.systemTransfer(accts.authority, accts.counter, args.lamports);

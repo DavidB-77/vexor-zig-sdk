@@ -83,6 +83,42 @@ if (byName.referrer.type.prefix?.format !== "u8") fail(`referrer tag: expected u
 
 console.log("codama-gate: [1/3] PASS — rootNodeFromAnchor produces the predicted Codama node shapes for Vec/Option/String/bytes");
 
+// --- 1b. Phase E, item 5: data-enum (union(enum)) node shape ---------------
+// examples/escrow's `Reason` type exercises a unit variant, a struct-like
+// variant, AND (via idl.zig's writeEnumTypeDef) the tuple-style shape isn't
+// present here but was proven separately by idl.zig's own unit tests against
+// the real Anchor idl/spec/src/lib.rs schema this pass fetched — this gate
+// checks the SAME IDL bytes actually round-trip through Codama's real
+// converter, not just our own JSON assertions.
+
+const escrowIdlPath = join(repoRoot, "examples/escrow/idl.json");
+if (!existsSync(escrowIdlPath)) fail(`${escrowIdlPath} not found — run 'zig build idl' first`);
+const escrowIdl = JSON.parse(readFileSync(escrowIdlPath, "utf8"));
+const escrowRoot = rootNodeFromAnchor(escrowIdl);
+
+const reasonType = escrowRoot.program.definedTypes.find((t) => t.name === "reason");
+if (!reasonType) fail("escrow: 'Reason' defined type not found in the converted root node");
+expectKind(reasonType.type, "enumTypeNode", "Reason.type");
+const variants = reasonType.type.variants;
+if (variants.length !== 3) fail(`Reason: expected 3 variants, got ${variants.length}`);
+expectKind(variants[0], "enumEmptyVariantTypeNode", "Reason.variants[0] (user_requested, unit)");
+expectKind(variants[1], "enumEmptyVariantTypeNode", "Reason.variants[1] (expired, unit)");
+expectKind(variants[2], "enumStructVariantTypeNode", "Reason.variants[2] (other, struct-like)");
+if (variants[2].struct?.fields?.[0]?.name !== "code") fail(`Reason.other: expected a "code" field, got ${JSON.stringify(variants[2].struct)}`);
+if (variants[2].struct.fields[0].type.format !== "u16") fail(`Reason.other.code: expected u16, got ${variants[2].struct.fields[0].type.format}`);
+
+// Cross-check the constraint DSL didn't break PDA/account emission Codama
+// itself consumes: escrow's `make` instruction should still carry a PDA seed
+// node for the `escrow` account (emitted via the NEW enforced `seeds`
+// constraint, not the old metadata-only `pda_seeds`).
+const makeIx = escrowRoot.program.instructions.find((i) => i.name === "make");
+if (!makeIx) fail("escrow: 'make' instruction not found");
+const escrowAcct = makeIx.accounts.find((a) => a.name === "escrow");
+if (!escrowAcct?.defaultValue || escrowAcct.defaultValue.kind !== "pdaValueNode")
+    fail(`escrow account: expected a pdaValueNode default (from the enforced 'seeds' constraint), got ${JSON.stringify(escrowAcct?.defaultValue)}`);
+
+console.log("codama-gate: [1b/3] PASS — the union(enum) data-enum IDL node (Phase E item 5) AND the enforced 'seeds' constraint (item 1) both convert correctly through Codama's real rootNodeFromAnchor");
+
 // --- 2. renderVisitor — render a full Solana Kit TS client ------------------
 
 const { createFromRoot } = await import("codama");

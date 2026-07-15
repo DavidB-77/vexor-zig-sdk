@@ -60,6 +60,9 @@ pub fn build(b: *std.Build) void {
         .{ .name = "vault", .main = "examples/vault/src/main.zig", .out = "examples/vault/idl.json" },
         // Phase D: exercises the new Vec/String/Option IDL type nodes.
         .{ .name = "memo", .main = "examples/memo/src/main.zig", .out = "examples/memo/idl.json" },
+        // Phase E: exercises the constraint DSL (has_one/seeds/init/close)
+        // and the union(enum) data-enum IDL type node end to end.
+        .{ .name = "escrow", .main = "examples/escrow/src/main.zig", .out = "examples/escrow/idl.json" },
     };
 
     for (examples) |ex| {

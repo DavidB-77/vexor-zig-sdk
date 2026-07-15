@@ -110,7 +110,7 @@ pub const Vault = struct {
     }
 
     fn deposit(ctx: *const vexor.Context, payload: []const u8) !void {
-        const accts = try DepositAccounts.parse(ctx);
+        const accts = try DepositAccounts.parse(ctx, .{});
         const args = try vexor.borsh.deserialize(DepositArgs, payload);
 
         // Runtime substitution guard: vault must be PDA ["vault", authority].
@@ -132,7 +132,7 @@ pub const Vault = struct {
     }
 
     fn withdraw(ctx: *const vexor.Context, payload: []const u8) !void {
-        const accts = try WithdrawAccounts.parse(ctx);
+        const accts = try WithdrawAccounts.parse(ctx, .{});
         const args = try vexor.borsh.deserialize(WithdrawArgs, payload);
         // Typed System-Program transfer CPI (authority -> recipient).
         try vexor.cpi.systemTransfer(accts.authority, accts.recipient, args.amount);

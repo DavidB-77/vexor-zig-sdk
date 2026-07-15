@@ -66,6 +66,50 @@ pub const ARITHMETIC_OVERFLOW: u64 = toBuiltin(24);
 pub const IMMUTABLE: u64 = toBuiltin(25);
 pub const INCORRECT_AUTHORITY: u64 = toBuiltin(26);
 
+/// Constraint-DSL violations (Phase E, item 1: `has_one`/`seeds`/`init`/
+/// `close`/`realloc`/`zero`/`rent_exempt`/`constraint`). A separate reserved
+/// band from `CUSTOM_ERROR_OFFSET` (6000+, program-declared errors), so the
+/// two never collide.
+///
+/// **OPERATOR-DECISION (defaulted, reversible — see
+/// SDK-PHASE-E-SPECS-2026-07-15.md §1.2):** Anchor's OWN constraint errors
+/// are `Custom(2000..2040)` (`lang/error/src/lib.rs`). Two options were
+/// considered: (A) mirror those exact numbers, or (B) a new Vexor-owned band
+/// that can never collide with Anchor's OR a program's own `Custom(6000+)`
+/// codes. Chose **B**: the IDL already publishes `{code,name,msg}` for every
+/// error, so a client never needs to memorize a bare number, and mirroring
+/// Anchor's numbers would be a compatibility bet on a convention (not a
+/// protocol contract) that risks colliding in MEANING with codes this SDK
+/// already treats differently (e.g. `InvalidAccountOwner` is our native
+/// builtin `23<<32`, a different wire value than Anchor's `Custom(2004)` for
+/// the same concept). Switch to mirroring Anchor's numbers only on explicit
+/// instruction.
+pub const CONSTRAINT_ERROR_OFFSET: u32 = 5000;
+
+/// One `Custom(CONSTRAINT_ERROR_OFFSET + n)` constraint-DSL violation. Named
+/// to match the Zig `error.*` name `accounts.zig`'s `Error` set throws, so
+/// `toReturnCode`'s table below is a straight name->code lookup.
+pub const ConstraintErrorKind = enum(u32) {
+    has_one_mismatch = 5000,
+    seeds_mismatch = 5001,
+    account_not_zeroed = 5002,
+    duplicate_zero_or_init = 5003,
+    realloc_exceeds_limit = 5004,
+    duplicate_realloc = 5005,
+    space_mismatch = 5006,
+    rent_not_exempt = 5007,
+    raw_constraint_failed = 5008,
+    close_target_is_self = 5009,
+    missing_payer_or_system_program = 5010,
+};
+
+comptime {
+    // The band and the enum's first/last discriminants must agree, or a
+    // future edit to one without the other silently desyncs the doc comment
+    // from the actual numbering.
+    std.debug.assert(@intFromEnum(ConstraintErrorKind.has_one_mismatch) == CONSTRAINT_ERROR_OFFSET);
+}
+
 /// Encode a `Custom(code)` per the native convention: low 32 bits, with the
 /// `Custom(0)` special case mapping to `CUSTOM_ZERO` (1 << 32).
 pub fn customToReturnCode(code: u32) u64 {
@@ -76,10 +120,15 @@ pub fn customToReturnCode(code: u32) u64 {
 ///
 /// Resolution order:
 ///   1. the program's own declared errors (by `@errorName` match) → `Custom`
-///      encoding (6000-offset codes recommended);
-///   2. the SDK's constraint/parse errors → the matching native builtin
-///      (`(code) << 32`) so generic Solana tooling decodes them without our IDL;
-///   3. anything unmapped → `INVALID_ARGUMENT` (the error name is separately
+///      encoding (6000-offset codes recommended) — checked FIRST so a
+///      program that declares its own error under a name that happens to
+///      collide with an SDK name (e.g. its own `PdaMismatch`) still wins;
+///   2. the constraint-DSL errors (Phase E item 1) → `Custom(5000+)`, the
+///      reserved band `CONSTRAINT_ERROR_OFFSET` documents;
+///   3. the SDK's other constraint/parse errors → the matching native
+///      builtin (`(code) << 32`) so generic Solana tooling decodes them
+///      without our IDL;
+///   4. anything unmapped → `INVALID_ARGUMENT` (the error name is separately
 ///      logged by `entrypoint.run`, so the log still identifies it exactly).
 pub fn toReturnCode(comptime custom_errors: []const ErrorCode, err: anyerror) u64 {
     inline for (custom_errors) |e| {
@@ -98,6 +147,20 @@ pub fn toReturnCode(comptime custom_errors: []const ErrorCode, err: anyerror) u6
         error.PdaMismatch => INVALID_SEEDS,
         // borsh.zig decode failures (instruction data / account layout).
         error.BorshTruncated, error.BorshBadEnumTag => BORSH_IO_ERROR,
+        // accounts.zig constraint-DSL violations (Phase E item 1) →
+        // Custom(5000+), the reserved CONSTRAINT_ERROR_OFFSET band (see its
+        // doc comment for the OPERATOR-DECISION this numbering reflects).
+        error.HasOneMismatch => customToReturnCode(@intFromEnum(ConstraintErrorKind.has_one_mismatch)),
+        error.SeedsMismatch => customToReturnCode(@intFromEnum(ConstraintErrorKind.seeds_mismatch)),
+        error.AccountNotZeroed => customToReturnCode(@intFromEnum(ConstraintErrorKind.account_not_zeroed)),
+        error.DuplicateZeroOrInit => customToReturnCode(@intFromEnum(ConstraintErrorKind.duplicate_zero_or_init)),
+        error.ReallocExceedsLimit => customToReturnCode(@intFromEnum(ConstraintErrorKind.realloc_exceeds_limit)),
+        error.DuplicateRealloc => customToReturnCode(@intFromEnum(ConstraintErrorKind.duplicate_realloc)),
+        error.SpaceMismatch => customToReturnCode(@intFromEnum(ConstraintErrorKind.space_mismatch)),
+        error.RentNotExempt => customToReturnCode(@intFromEnum(ConstraintErrorKind.rent_not_exempt)),
+        error.RawConstraintFailed => customToReturnCode(@intFromEnum(ConstraintErrorKind.raw_constraint_failed)),
+        error.CloseTargetIsSelf => customToReturnCode(@intFromEnum(ConstraintErrorKind.close_target_is_self)),
+        error.MissingPayerOrSystemProgram => customToReturnCode(@intFromEnum(ConstraintErrorKind.missing_payer_or_system_program)),
         else => INVALID_ARGUMENT,
     };
 }
@@ -156,4 +219,24 @@ test "errors: a program error shadowing an SDK name still uses the declared code
     // declared Custom code wins (declaration order = resolution order).
     const my_errors = &[_]ErrorCode{.{ .code = 6099, .name = "PdaMismatch" }};
     try testing.expectEqual(@as(u64, 6099), toReturnCode(my_errors, error.PdaMismatch));
+}
+
+test "errors: constraint-DSL errors (Phase E item 1) map to the 5000-band, not a native builtin" {
+    const none = &[_]ErrorCode{};
+    try testing.expectEqual(@as(u64, 5000), toReturnCode(none, error.HasOneMismatch));
+    try testing.expectEqual(@as(u64, 5001), toReturnCode(none, error.SeedsMismatch));
+    try testing.expectEqual(@as(u64, 5002), toReturnCode(none, error.AccountNotZeroed));
+    try testing.expectEqual(@as(u64, 5003), toReturnCode(none, error.DuplicateZeroOrInit));
+    try testing.expectEqual(@as(u64, 5004), toReturnCode(none, error.ReallocExceedsLimit));
+    try testing.expectEqual(@as(u64, 5005), toReturnCode(none, error.DuplicateRealloc));
+    try testing.expectEqual(@as(u64, 5006), toReturnCode(none, error.SpaceMismatch));
+    try testing.expectEqual(@as(u64, 5007), toReturnCode(none, error.RentNotExempt));
+    try testing.expectEqual(@as(u64, 5008), toReturnCode(none, error.RawConstraintFailed));
+    try testing.expectEqual(@as(u64, 5009), toReturnCode(none, error.CloseTargetIsSelf));
+    try testing.expectEqual(@as(u64, 5010), toReturnCode(none, error.MissingPayerOrSystemProgram));
+}
+
+test "errors: constraint-DSL band never collides with CUSTOM_ERROR_OFFSET (6000+)" {
+    try testing.expect(CONSTRAINT_ERROR_OFFSET < CUSTOM_ERROR_OFFSET);
+    try testing.expect(@intFromEnum(ConstraintErrorKind.missing_payer_or_system_program) < CUSTOM_ERROR_OFFSET);
 }
