@@ -43,6 +43,7 @@ pub const cpi = @import("cpi.zig");
 pub const fmt = @import("fmt.zig");
 pub const zero_copy = @import("zero_copy.zig");
 pub const pod_layout = @import("pod_layout.zig");
+pub const token = @import("token.zig");
 
 // Convenience re-exports of the most-used base types.
 pub const PublicKey = sol.public_key.PublicKey;
