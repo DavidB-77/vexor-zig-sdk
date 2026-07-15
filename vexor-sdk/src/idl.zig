@@ -217,9 +217,12 @@ fn writeTypeJson(comptime T: type, writer: anytype) !void {
         },
         .bool => try writer.writeAll("\"bool\""),
         .@"enum" => |e| {
-            // Borsh enum = 1-byte ordinal (borsh.zig enforces enum(u8)); on the
-            // wire it is a u8. Emitting a defined enum type (with variants) is
-            // deferred until borsh.zig grows data-enum support (Phase E).
+            // A PAYLOAD-FREE Zig `enum(u8)` (borsh.zig's plain-enum path) is
+            // just a 1-byte ordinal on the wire — mapped to bare "u8", not a
+            // defined enum-with-variants node. A `union(enum)` DATA-enum
+            // (Phase E, item 5 — tag + per-variant payload) is a genuinely
+            // different Zig type and is handled by the `.@"union"` case
+            // below, which DOES emit a defined enum-with-variants reference.
             if (e.tag_type != u8) @compileError("idl: enum " ++ @typeName(T) ++ " must have a u8 tag (Borsh 1-byte ordinal)");
             try writer.writeAll("\"u8\"");
         },
@@ -248,13 +251,17 @@ fn writeTypeJson(comptime T: type, writer: anytype) !void {
                 try writer.writeByte('}');
             }
         },
-        .@"struct" => {
+        .@"struct", .@"union" => {
             // 0.30 defined-type reference shape: {"defined":{"name":"Foo"}}.
+            // A `union(enum)` data-enum (Phase E, item 5) is referenced the
+            // SAME way a struct is — the actual `{"kind":"enum",...}` node
+            // it points at is emitted by `writeTypeDef`/`writeEnumTypeDef`
+            // when the manifest registers it under `types`/`accounts`.
             try writer.print("{{\"defined\":{{\"name\":\"{s}\"}}}}", .{shortTypeName(T)});
         },
         else => @compileError("idl: unsupported type " ++ @typeName(T) ++
             " (supported: ints, bool, PublicKey, enum(u8), fixed arrays, nested structs, " ++
-            "[]const T slices (vec/bytes), ?T (option), borsh.String)"),
+            "union(enum) data-enums, []const T slices (vec/bytes), ?T (option), borsh.String)"),
     }
 }
 
@@ -357,19 +364,106 @@ fn writeInstructionAccounts(comptime ix: Instruction, writer: anytype) !void {
     try writer.writeByte(']');
 }
 
-/// Emit one `types[]` struct node: {"name":..., "type":{"kind":"struct","fields":[...]}}.
+/// Emit one `types[]` node for `Layout`: a struct node
+/// (`{"kind":"struct","fields":[...]}`) for a plain Zig struct, or an enum
+/// node (`{"kind":"enum","variants":[...]}`, Phase E item 5) for a Zig
+/// `union(enum)` data-enum — see `writeEnumTypeDef`. Anchor's own
+/// `IdlTypeDefTy` (`idl/spec/src/lib.rs`, `otter-sec/anchor`, verified this
+/// pass) has exactly these two shapes worth supporting here (plus a
+/// type-alias kind this SDK doesn't use), so a registered defined type is
+/// unambiguously one or the other.
 fn writeTypeDef(comptime name: []const u8, comptime Layout: type, writer: anytype) !void {
+    switch (@typeInfo(Layout)) {
+        .@"struct" => |s| {
+            try writer.writeAll("{\"name\":");
+            try writeJsonString(name, writer);
+            try writer.writeAll(",\"type\":{\"kind\":\"struct\",\"fields\":[");
+            inline for (s.fields, 0..) |f, i| {
+                if (i != 0) try writer.writeByte(',');
+                try writer.writeAll("{\"name\":");
+                try writeJsonString(f.name, writer);
+                try writer.writeAll(",\"type\":");
+                try writeTypeJson(f.type, writer);
+                try writer.writeByte('}');
+            }
+            try writer.writeAll("]}}");
+        },
+        .@"union" => try writeEnumTypeDef(name, Layout, writer),
+        else => @compileError("idl: type layout must be a struct or a tagged union(enum) data-enum, got " ++ @typeName(Layout)),
+    }
+}
+
+/// Emit one `types[]` enum node (Phase E, item 5 — data-enum Borsh+IDL) for a
+/// Zig `union(enum)`/`union(SomeEnum)`. Shape verified this pass against
+/// `otter-sec/anchor`'s `idl/spec/src/lib.rs` (`gh`-fetched 2026-07-15) — NOT
+/// guessed:
+///
+///   `IdlTypeDefTy::Enum { variants: Vec<IdlEnumVariant> }`
+///     -> {"kind":"enum","variants":[...]}
+///   `IdlEnumVariant { name: String, fields: Option<IdlDefinedFields> }`
+///     -> {"name":"Foo"} when fields is None (a unit variant — the "fields"
+///        key is OMITTED entirely, not an empty array: `#[serde(skip_serializing_if
+///        = "is_default")]` on the Rust side)
+///   `IdlDefinedFields::Named(Vec<IdlField>)` (struct-like variant, Rust
+///     `Foo::Bar { x, y }`) -> a JSON array of {"name","type"} objects, the
+///        SAME shape a struct's own `fields[]` already uses.
+///   `IdlDefinedFields::Tuple(Vec<IdlType>)` (tuple-style variant, Rust
+///     `Foo::Bar(u8, u16)`) -> a BARE JSON array of type tokens, NO
+///        {"name":...} wrapper (`#[serde(untagged)]` on `IdlDefinedFields`
+///        means the two cases are told apart by array element SHAPE, not a
+///        discriminant field) — this SDK only ever emits a SINGLE-element
+///        tuple (a Zig union field carries exactly one payload type; a
+///        struct-like Rust field maps to a nested Zig struct instead, see
+///        below), but the wire shape is a bare array either way.
+///
+/// A Zig union field's payload type decides which of the three: `void` ->
+/// unit variant (no "fields"); a nested `struct` -> Named (each of ITS
+/// fields becomes one IdlField); anything else (int/bool/array/pubkey/
+/// nested enum or union) -> a single-element Tuple.
+///
+/// **Variant-name casing — OPERATOR-DECISION, defaulted to VERBATIM.** Anchor
+/// keeps the Rust variant ident AS-IS in the IDL (`lang/syn/src/idl/
+/// defined.rs`: `let name = variant.ident.to_string();` — no case
+/// transform). This SDK follows the identical rule for a Zig union field's
+/// name: emitted verbatim, no snake_case->PascalCase conversion — consistent
+/// with every OTHER identifier this emitter publishes as-is (arg names,
+/// account names, struct field names), and reversible (a future release
+/// could add an explicit casing option) if a consuming client turns out to
+/// expect PascalCase specifically.
+fn writeEnumTypeDef(comptime name: []const u8, comptime UnionT: type, writer: anytype) !void {
+    const u = @typeInfo(UnionT).@"union";
+    if (u.tag_type == null) @compileError(
+        "idl: union " ++ @typeName(UnionT) ++ " must be a TAGGED union (`union(enum) {...}` or " ++
+            "`union(SomeEnum) {...}`) to have an IDL enum node",
+    );
     try writer.writeAll("{\"name\":");
     try writeJsonString(name, writer);
-    try writer.writeAll(",\"type\":{\"kind\":\"struct\",\"fields\":[");
-    const info = @typeInfo(Layout);
-    if (info != .@"struct") @compileError("idl: type layout must be a struct, got " ++ @typeName(Layout));
-    inline for (info.@"struct".fields, 0..) |f, i| {
+    try writer.writeAll(",\"type\":{\"kind\":\"enum\",\"variants\":[");
+    inline for (u.fields, 0..) |f, i| {
         if (i != 0) try writer.writeByte(',');
         try writer.writeAll("{\"name\":");
         try writeJsonString(f.name, writer);
-        try writer.writeAll(",\"type\":");
-        try writeTypeJson(f.type, writer);
+        if (comptime f.type != void) {
+            try writer.writeAll(",\"fields\":[");
+            switch (comptime @typeInfo(f.type)) {
+                // Struct-like variant: IdlDefinedFields::Named — an array of
+                // {"name","type"} IdlFields, one per struct field.
+                .@"struct" => |vs| {
+                    inline for (vs.fields, 0..) |vf, vi| {
+                        if (vi != 0) try writer.writeByte(',');
+                        try writer.writeAll("{\"name\":");
+                        try writeJsonString(vf.name, writer);
+                        try writer.writeAll(",\"type\":");
+                        try writeTypeJson(vf.type, writer);
+                        try writer.writeByte('}');
+                    }
+                },
+                // Tuple-style single-payload variant: IdlDefinedFields::Tuple
+                // — a BARE type token, no name wrapper.
+                else => try writeTypeJson(f.type, writer),
+            }
+            try writer.writeByte(']');
+        }
         try writer.writeByte('}');
     }
     try writer.writeAll("]}}");
@@ -828,6 +922,135 @@ test "idl: nested {\"vec\":{\"option\":...}} composes for a Vec<Option<T>>-shape
     const vec_elem = t.object.get("vec").?;
     try testing.expect(vec_elem == .object);
     try testing.expectEqualStrings("u32", vec_elem.object.get("option").?.string);
+}
+
+// =============================================================================
+// Phase E, item 5: IDL emission for a `union(enum)` data-enum. Shape verified
+// against `otter-sec/anchor`'s `idl/spec/src/lib.rs` (this pass, `gh`-fetched
+// — see `writeEnumTypeDef`'s doc comment) — variants[] carries {name} for a
+// unit variant (NO "fields" key), {name,fields:[{name,type}...]} for a
+// struct-like variant, {name,fields:[<bare type>]} for a tuple-style one.
+// =============================================================================
+
+const EventTag = enum(u8) { ping, moved, renamed };
+const Event = union(EventTag) {
+    ping: void,
+    moved: struct { x: i32, y: i32 },
+    renamed: [8]u8,
+};
+
+test "idl: unit variant emits {name} with NO \"fields\" key" {
+    const P: Idl = .{
+        .name = "ev",
+        .address = "Ev1111111111111111111111111111111111111111",
+        .instructions = &.{},
+        .types = &.{.{ .name = "Event", .Layout = Event }},
+    };
+    const json = try toOwnedJson(P, testing.allocator);
+    defer testing.allocator.free(json);
+    const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, json, .{});
+    defer parsed.deinit();
+    const t = parsed.value.object.get("types").?.array.items[0].object;
+    try testing.expectEqualStrings("Event", t.get("name").?.string);
+    try testing.expectEqualStrings("enum", t.get("type").?.object.get("kind").?.string);
+    const variants = t.get("type").?.object.get("variants").?.array;
+    try testing.expectEqual(@as(usize, 3), variants.items.len);
+    try testing.expectEqualStrings("ping", variants.items[0].object.get("name").?.string);
+    try testing.expect(variants.items[0].object.get("fields") == null);
+}
+
+test "idl: struct-like variant emits Named fields ({name,type} per field, declaration order)" {
+    const P: Idl = .{
+        .name = "ev",
+        .address = "Ev1111111111111111111111111111111111111111",
+        .instructions = &.{},
+        .types = &.{.{ .name = "Event", .Layout = Event }},
+    };
+    const json = try toOwnedJson(P, testing.allocator);
+    defer testing.allocator.free(json);
+    const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, json, .{});
+    defer parsed.deinit();
+    const variants = parsed.value.object.get("types").?.array.items[0].object.get("type").?.object.get("variants").?.array;
+    const moved = variants.items[1].object;
+    try testing.expectEqualStrings("moved", moved.get("name").?.string);
+    const fields = moved.get("fields").?.array;
+    try testing.expectEqual(@as(usize, 2), fields.items.len);
+    try testing.expectEqualStrings("x", fields.items[0].object.get("name").?.string);
+    try testing.expectEqualStrings("i32", fields.items[0].object.get("type").?.string);
+    try testing.expectEqualStrings("y", fields.items[1].object.get("name").?.string);
+    try testing.expectEqualStrings("i32", fields.items[1].object.get("type").?.string);
+}
+
+test "idl: tuple-style single-payload variant emits a BARE type token (no name wrapper)" {
+    const P: Idl = .{
+        .name = "ev",
+        .address = "Ev1111111111111111111111111111111111111111",
+        .instructions = &.{},
+        .types = &.{.{ .name = "Event", .Layout = Event }},
+    };
+    const json = try toOwnedJson(P, testing.allocator);
+    defer testing.allocator.free(json);
+    const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, json, .{});
+    defer parsed.deinit();
+    const variants = parsed.value.object.get("types").?.array.items[0].object.get("type").?.object.get("variants").?.array;
+    const renamed = variants.items[2].object;
+    try testing.expectEqualStrings("renamed", renamed.get("name").?.string);
+    const fields = renamed.get("fields").?.array;
+    try testing.expectEqual(@as(usize, 1), fields.items.len);
+    // A single BARE type token — {"array":["u8",8]} — not {"name":...,"type":...}.
+    try testing.expect(fields.items[0] == .object);
+    try testing.expect(fields.items[0].object.get("name") == null);
+    const arr = fields.items[0].object.get("array").?.array;
+    try testing.expectEqualStrings("u8", arr.items[0].string);
+    try testing.expectEqual(@as(i64, 8), arr.items[1].integer);
+}
+
+test "idl: an instruction arg typed as a data-enum references {defined} + a matching types[] enum node" {
+    const EnumArgs = struct { event: Event };
+    const P: Idl = .{
+        .name = "ev",
+        .address = "Ev1111111111111111111111111111111111111111",
+        .instructions = &.{.{
+            .name = "emit",
+            .discriminator = &.{0},
+            .Args = EnumArgs,
+            .Accounts = accounts.Accounts(&.{}),
+        }},
+        .types = &.{.{ .name = "Event", .Layout = Event }},
+    };
+    const json = try toOwnedJson(P, testing.allocator);
+    defer testing.allocator.free(json);
+    const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, json, .{});
+    defer parsed.deinit();
+    const arg_type = parsed.value.object.get("instructions").?.array.items[0].object.get("args").?.array.items[0].object.get("type").?;
+    try testing.expectEqualStrings("Event", arg_type.object.get("defined").?.object.get("name").?.string);
+    const types = parsed.value.object.get("types").?.array;
+    try testing.expectEqualStrings("Event", types.items[0].object.get("name").?.string);
+    try testing.expectEqualStrings("enum", types.items[0].object.get("type").?.object.get("kind").?.string);
+}
+
+test "idl: a bare payload-free enum(u8) still maps to plain \"u8\", NOT an enum-with-variants node" {
+    // Distinguishes the OLD plain-enum path (unchanged) from the NEW
+    // union(enum) data-enum path (this section) — same wire byte, different
+    // IDL shape, because they are different Zig type KINDS.
+    const PlainArgs = struct { tag: enum(u8) { a, b } };
+    const P: Idl = .{
+        .name = "plain",
+        .address = "Pl1111111111111111111111111111111111111111",
+        .instructions = &.{.{
+            .name = "go",
+            .discriminator = &.{0},
+            .Args = PlainArgs,
+            .Accounts = accounts.Accounts(&.{}),
+        }},
+    };
+    const json = try toOwnedJson(P, testing.allocator);
+    defer testing.allocator.free(json);
+    const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, json, .{});
+    defer parsed.deinit();
+    const t = parsed.value.object.get("instructions").?.array.items[0].object.get("args").?.array.items[0].object.get("type").?;
+    try testing.expect(t == .string);
+    try testing.expectEqualStrings("u8", t.string);
 }
 
 test "idl: a Vec<String>-typed account field round-trips through a types[] node" {

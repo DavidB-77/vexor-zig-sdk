@@ -20,6 +20,12 @@
 //!   * `cpi` — typed `invoke` / `invokeSigned` + `systemTransfer` convenience.
 //!   * `fmt` — stack-bounded integer formatting/logging (sBPF-safe; works
 //!     around the Phase-A `std.fmt` -> `__udivei4` 4 KB-stack overflow).
+//!   * `zero_copy` — Phase E: typed, in-place `View(T, disc_len)` account
+//!     accessors (no Borsh copy either direction; the Zig analog of Anchor's
+//!     `#[account(zero_copy)]`).
+//!   * `pod_layout` — Phase E: the shared fixed-size/POD type table
+//!     `borsh.zig` and `zero_copy.zig` both build on, so the two can never
+//!     silently diverge on what counts as "fixed-size."
 
 const std = @import("std");
 
@@ -35,11 +41,20 @@ pub const borsh = @import("borsh.zig");
 pub const pda = @import("pda.zig");
 pub const cpi = @import("cpi.zig");
 pub const fmt = @import("fmt.zig");
+pub const zero_copy = @import("zero_copy.zig");
+pub const pod_layout = @import("pod_layout.zig");
 
 // Convenience re-exports of the most-used base types.
 pub const PublicKey = sol.public_key.PublicKey;
 pub const Account = sol.account.Account;
+/// The default 64-account context — every existing vexor-sdk program uses
+/// this bare name unchanged.
 pub const Context = sol.context.Context;
+/// Phase E (item 4): the comptime-parameterized context for a program that
+/// needs more than 64 accounts in one instruction, e.g.
+/// `const Ctx = vexor.ContextN(255);`. `max_accounts` is comptime, so a
+/// program that sticks with `Context` (64) pays nothing extra.
+pub const ContextN = sol.context.ContextN;
 pub const log = sol.log;
 
 test {

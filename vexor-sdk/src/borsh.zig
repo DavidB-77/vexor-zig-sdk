@@ -103,6 +103,7 @@
 //! byte count — no allocation involved there at all).
 
 const std = @import("std");
+const pod_layout = @import("pod_layout.zig");
 
 pub const Error = error{
     /// Input buffer ran out before the type was fully decoded (also covers an
@@ -110,7 +111,8 @@ pub const Error = error{
     /// end of the input).
     BorshTruncated,
     /// Enum tag byte did not match any variant (also used for an `Option`
-    /// tag byte that is neither 0 nor 1 — the spec's only two legal values).
+    /// tag byte that is neither 0 nor 1 — the spec's only two legal values —
+    /// and for a data-enum `union(enum)` tag that doesn't match any variant).
     BorshBadEnumTag,
     /// A `String`'s bytes were not valid UTF-8 (Borsh spec requirement; a raw
     /// `Vec<u8>`/`bytes` field has no such requirement).
@@ -158,29 +160,30 @@ pub fn isFixedSize(comptime T: type) bool {
 
 /// Compile-time size in bytes of the Borsh encoding of `T` (fixed-size types
 /// only). Triggers a `@compileError` for unsupported/variable-size types —
-/// including `Vec`/`Option`/`String`, which need `serializedSize` instead
-/// (their size depends on the runtime value, not just the type).
+/// including `Vec`/`Option`/`String` (need `serializedSize` instead, their
+/// size depends on the runtime value) and a data-enum `union(enum)` (Phase E,
+/// item 5 — a union's WIRE size depends on which variant is ACTIVE, so unlike
+/// every other type here it is not a compile-time constant even though each
+/// individual variant IS fixed-size; use `deserializeCounted`/`serialize`'s
+/// runtime-determined length instead, or `podSizeOf`-per-variant manually if
+/// a fixed buffer sized for the largest variant is needed).
+///
+/// Delegates the plain fixed-type table (int/bool/enum(u8)/array/struct) to
+/// `pod_layout.zig` (shared with `zero_copy.zig`, Phase E item 3.5) so the
+/// two modules can never silently diverge on what counts as "fixed-size."
 pub fn sizeOf(comptime T: type) usize {
+    if (@typeInfo(T) == .@"union") @compileError(
+        "borsh: sizeOf() is undefined for data-enum " ++ @typeName(T) ++
+            " (variant payloads differ in size) — use deserializeCounted/serialize's " ++
+            "returned length instead, and pre-size buffers via the LARGEST variant if " ++
+            "a fixed buffer is needed (compute with podSizeOf-per-variant manually)",
+    );
     if (comptime !isFixedSize(T)) @compileError(
         "borsh: " ++ @typeName(T) ++ " is variable-size (contains a Vec/slice, Option, or String) " ++
             "— sizeOf/serialize/deserialize only support fixed-size types; " ++
             "use serializedSize/serializeInto/serializeAlloc/deserializeAlloc instead",
     );
-    return switch (@typeInfo(T)) {
-        .int => |i| @divExact(i.bits, 8),
-        .bool => 1,
-        // Borsh enum = 1-byte ordinal ALWAYS; only enum(u8) is representable.
-        .@"enum" => |e| if (e.tag_type == u8) 1 else @compileError(
-            "borsh: enum " ++ @typeName(T) ++ " must have a u8 tag (Borsh encodes enums as a 1-byte ordinal)",
-        ),
-        .array => |a| a.len * sizeOf(a.child),
-        .@"struct" => |s| blk: {
-            var total: usize = 0;
-            inline for (s.fields) |f| total += sizeOf(f.type);
-            break :blk total;
-        },
-        else => @compileError("borsh: unsupported type " ++ @typeName(T)),
-    };
+    return pod_layout.podSizeOf(T);
 }
 
 /// Deserialize a value of type `T` from the front of `bytes`. Returns the
@@ -232,8 +235,51 @@ fn readValue(comptime T: type, bytes: []const u8, offset: *usize) Error!T {
             }
             return out;
         },
+        .void => return {},
+        // Data-enum (Phase E, item 5): tag byte (u8 ordinal) followed
+        // immediately by the active variant's own Borsh encoding (nothing for
+        // a `void` unit variant). Variable-length variant payloads (Vec/
+        // Option/String) are OUT of scope for this first cut — a variant
+        // field of one of those types falls through to readValueV's own
+        // `.@"union"`-less switch and hits its generic "unsupported type"
+        // @compileError instead of being silently mis-encoded.
+        .@"union" => |u| {
+            checkTaggedU8Union(T, u);
+            const Tag = u.tag_type.?;
+            const tag_byte = try readValue(u8, bytes, offset);
+            const tag = std.enums.fromInt(Tag, tag_byte) orelse return Error.BorshBadEnumTag;
+            switch (tag) {
+                inline else => |t| {
+                    const field_name = @tagName(t);
+                    inline for (u.fields) |f| {
+                        if (comptime std.mem.eql(u8, f.name, field_name)) {
+                            const payload = try readValue(f.type, bytes, offset);
+                            return @unionInit(T, f.name, payload);
+                        }
+                    }
+                    unreachable; // every Tag variant has a matching union field by construction
+                },
+            }
+        },
         else => @compileError("borsh: unsupported type " ++ @typeName(T)),
     }
+}
+
+/// Shared validation for a Borsh data-enum: the union MUST be tagged
+/// (`union(enum) {...}` or `union(SomeEnum) {...}`), and the tag enum MUST
+/// have a `u8` backing type (Borsh's discriminant is always exactly 1 byte —
+/// the same MUST-FIX 5b rule the plain `enum(u8)` path already enforces).
+/// Called from BOTH `readValue` and `writeValue` independently (there is no
+/// comptime call ordering that guarantees one runs before the other).
+fn checkTaggedU8Union(comptime T: type, comptime u: std.builtin.Type.Union) void {
+    if (u.tag_type == null) @compileError(
+        "borsh: union " ++ @typeName(T) ++ " must be a TAGGED union (`union(enum) {...}` or " ++
+            "`union(SomeEnum) {...}`) to have a Borsh encoding — a bare `union {...}` has no tag",
+    );
+    if (@typeInfo(u.tag_type.?).@"enum".tag_type != u8) @compileError(
+        "borsh: union " ++ @typeName(T) ++ "'s tag enum must have a u8 tag " ++
+            "(Borsh data-enum discriminant is always 1 byte) — same rule as a bare enum",
+    );
 }
 
 /// Serialize `value` into `buf` (must be at least `sizeOf(T)` bytes for
@@ -247,7 +293,7 @@ pub fn serialize(comptime T: type, value: T, buf: []u8) Error![]const u8 {
 fn writeValue(comptime T: type, value: T, buf: []u8, offset: *usize) Error!void {
     switch (@typeInfo(T)) {
         .int => {
-            const n = comptime sizeOf(T);
+            const n = comptime pod_layout.podSizeOf(T);
             if (offset.* + n > buf.len) return Error.BorshTruncated;
             std.mem.writeInt(T, buf[offset.*..][0..n], value, .little);
             offset.* += n;
@@ -269,6 +315,19 @@ fn writeValue(comptime T: type, value: T, buf: []u8, offset: *usize) Error!void 
         },
         .@"struct" => |s| {
             inline for (s.fields) |f| try writeValue(f.type, @field(value, f.name), buf, offset);
+        },
+        .void => {},
+        // Data-enum (Phase E, item 5): mirror of the readValue case above —
+        // `switch (value) { inline else => |payload, tag| ... }` gives BOTH
+        // the active payload and its comptime tag from one construct.
+        .@"union" => |u| {
+            checkTaggedU8Union(T, u);
+            switch (value) {
+                inline else => |payload, tag| {
+                    try writeValue(u8, @intFromEnum(tag), buf, offset);
+                    try writeValue(@TypeOf(payload), payload, buf, offset);
+                },
+            }
         },
         else => @compileError("borsh: unsupported type " ++ @typeName(T)),
     }
@@ -967,3 +1026,111 @@ test "borsh: sizeOf/serialize/deserialize @compileError-guard variable types (is
     try testing.expect(!isFixedSize([]const u8));
     try testing.expect(!isFixedSize(?u32));
 }
+
+// =============================================================================
+// Phase E, item 5: data-enum Borsh (`union(enum)`). Wire format: a 1-byte tag
+// (the variant's 0-based ordinal, same rule as a bare `enum(u8)`) followed
+// immediately by the active variant's own Borsh encoding — nothing for a
+// `void` unit variant. Scope: variant payloads are FIXED-SIZE only for this
+// first cut (a variant containing a Vec/Option/String is a documented
+// follow-up, not silently mis-encoded — it hits the generic "unsupported
+// type" @compileError in readValueV/writeValueV, which have no `.@"union"`
+// case). KAT provenance: hand-derived from the same Borsh spec section
+// borsh.zig's enum handling already cites (github.com/near/borsh) — a data
+// enum is just "tag then payload," no new external citation needed.
+//
+// **Zig syntax note:** `union(enum) {...}` (no explicit backing enum) auto-
+// generates a tag enum with the SMALLEST integer width that fits the variant
+// count (e.g. `u2` for 3 variants) — NOT `u8`. Every test below therefore
+// declares its OWN `enum(u8)` and writes `union(Tag) {...}`, exactly the
+// `union(SomeEnum)` form `checkTaggedU8Union`'s error message points a caller
+// at. This mirrors the identical rule the plain (non-data) `enum(u8)` path
+// already enforces one level up (MUST-FIX 5b) — same width rule, one level
+// deeper.
+// =============================================================================
+
+test "borsh: unit-only data enum round-trips byte-identically to a bare enum(u8)" {
+    const Tag = enum(u8) { a, b, c };
+    const Cmd = union(Tag) { a: void, b: void, c: void };
+    var buf: [1]u8 = undefined;
+    const bytes = try serialize(Cmd, .b, &buf);
+    try testing.expectEqualSlices(u8, &.{1}, bytes);
+    const decoded = try deserialize(Cmd, bytes);
+    try testing.expect(decoded == .b);
+}
+
+test "borsh: single-payload variant KAT — unit tag [0], payload tag [1, u64 LE]" {
+    const Tag = enum(u8) { unit, amount };
+    const Op = union(Tag) { unit: void, amount: u64 };
+    var buf: [9]u8 = undefined;
+
+    const unit_bytes = try serialize(Op, .unit, &buf);
+    try testing.expectEqualSlices(u8, &.{0}, unit_bytes);
+
+    const amount_bytes = try serialize(Op, .{ .amount = 0x0102030405060708 }, &buf);
+    try testing.expectEqualSlices(u8, &.{ 1, 0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01 }, amount_bytes);
+
+    const decoded = try deserialize(Op, amount_bytes);
+    try testing.expectEqual(@as(u64, 0x0102030405060708), decoded.amount);
+}
+
+test "borsh: struct-like variant preserves field declaration order" {
+    const Tag = enum(u8) { origin, point };
+    const Shape = union(Tag) { origin: void, point: struct { x: u8, y: u16 } };
+    var buf: [4]u8 = undefined;
+    const bytes = try serialize(Shape, .{ .point = .{ .x = 5, .y = 0x0102 } }, &buf);
+    // tag(1) + x(1) + y LE(2) = 4 bytes.
+    try testing.expectEqualSlices(u8, &.{ 1, 5, 0x02, 0x01 }, bytes);
+    const decoded = try deserialize(Shape, bytes);
+    try testing.expectEqual(@as(u8, 5), decoded.point.x);
+    try testing.expectEqual(@as(u16, 0x0102), decoded.point.y);
+}
+
+test "borsh: nested data enum (a union variant whose payload is itself a union) round-trips" {
+    const InnerTag = enum(u8) { off, level };
+    const Inner = union(InnerTag) { off: void, level: u8 };
+    const OuterTag = enum(u8) { nothing, inner };
+    const Outer = union(OuterTag) { nothing: void, inner: Inner };
+    var buf: [3]u8 = undefined;
+    const bytes = try serialize(Outer, .{ .inner = .{ .level = 7 } }, &buf);
+    // tag(Outer.inner=1), tag(Inner.level=1), 7 — 3 bytes total.
+    try testing.expectEqualSlices(u8, &.{ 1, 1, 7 }, bytes);
+    const decoded = try deserialize(Outer, bytes);
+    try testing.expectEqual(@as(u8, 7), decoded.inner.level);
+}
+
+test "borsh: data-enum bad tag byte errors (mirrors the bare-enum bad-tag KAT)" {
+    const Tag = enum(u8) { a, b, c };
+    const Kind = union(Tag) { a: void, b: void, c: void };
+    try testing.expectError(Error.BorshBadEnumTag, deserialize(Kind, &.{99}));
+}
+
+test "borsh: sizeOf() on a data-enum is a @compileError, not a wrong number" {
+    // Cannot assert a @compileError at runtime (same mechanics gap noted for
+    // isFixedSize above); this test documents and pins the WORKAROUND instead
+    // — deserializeCounted's runtime-determined `consumed` length, which is
+    // what a caller needing "how many bytes did this decode use" reaches for
+    // in place of sizeOf(UnionType).
+    const Tag = enum(u8) { unit, amount };
+    const Op = union(Tag) { unit: void, amount: u64 };
+    var buf: [9]u8 = undefined;
+    const bytes = try serialize(Op, .{ .amount = 1 }, &buf);
+    const r = try deserializeCounted(Op, bytes);
+    try testing.expectEqual(@as(usize, 9), r.consumed);
+    // `sizeOf(Op)` itself would fail to compile — verified by inspection (see
+    // the module doc comment / sizeOf's `.@"union"` guard above), not by a
+    // runtime assertion Zig's test harness has no mechanism to express.
+}
+
+// The following two @compileError paths (untagged union, non-u8-tagged
+// union) are, per the same mechanics gap, manually verified rather than
+// asserted by a runtime test — attempting either as a real KAT would itself
+// fail to compile the test file. Left as documentation:
+//
+//   union { a: u8, b: u16 }        -> "must be a TAGGED union" @compileError
+//   union(enum(u32)) { a, b }      -> "tag enum must have a u8 tag" @compileError
+//   (Zig disallows `union(enum(u32)) {...}` shorthand outright — the
+//   equivalent construction is a NAMED `enum(u32)` used as `union(Tag)`.)
+//
+// (checkTaggedU8Union above is the single source both readValue and
+// writeValue call, so there is exactly one place this is enforced.)
