@@ -47,9 +47,15 @@ pub const Rent = struct {
         }
     };
 
+    /// Host-only test hook: set this to make off-chain `get()` return a
+    /// specific rent configuration (e.g. a test bank's actual values),
+    /// mirroring how Rust program-test overrides the sysvar stub. Never
+    /// referenced in BPF builds, so it costs nothing on-chain.
+    pub var test_override: ?Rent.Data = null;
+
     pub fn get() !Rent.Data {
-        var rent: Rent.Data = undefined;
         if (bpf.is_bpf_program) {
+            var rent: Rent.Data = undefined;
             const Syscall = struct {
                 extern fn sol_get_rent_sysvar(ptr: *Rent.Data) callconv(.c) u64;
             };
@@ -58,7 +64,29 @@ pub const Rent = struct {
                 log.print("failed to get rent sysvar: error code {d}", .{result});
                 return error.Unexpected;
             }
+            return rent;
         }
-        return rent;
+        // Off-chain there is no syscall to fill the struct; returning
+        // `undefined` here (the upstream behavior) hands callers
+        // uninitialized memory. Fall back to the cluster-default rent
+        // parameters unless a test installed an override.
+        return test_override orelse Rent.Data{};
     }
 };
+
+test "off-chain Rent.get() returns cluster defaults, honors test_override" {
+    const std = @import("std");
+    const defaults = try Rent.get();
+    try std.testing.expectEqual(Rent.default_lamports_per_byte_year, defaults.lamports_per_byte_year);
+    try std.testing.expectEqual(Rent.default_exemption_threshold, defaults.exemption_threshold);
+    try std.testing.expectEqual(Rent.default_burn_percent, defaults.burn_percent);
+    // getMinimumBalance on the returned value must be well-defined (the
+    // upstream `undefined` version overflowed here).
+    try std.testing.expect(defaults.getMinimumBalance(165) > 0);
+
+    Rent.test_override = .{ .lamports_per_byte_year = 42, .exemption_threshold = 1.0, .burn_percent = 0 };
+    defer Rent.test_override = null;
+    const overridden = try Rent.get();
+    try std.testing.expectEqual(@as(u64, 42), overridden.lamports_per_byte_year);
+    try std.testing.expectEqual(@as(u64, (128 + 165) * 42), overridden.getMinimumBalance(165));
+}

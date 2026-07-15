@@ -123,6 +123,14 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run vexor-sdk host unit tests (incl. IDL tests)");
     test_step.dependOn(&run_unit_tests.step);
 
+    // The vendored solana_program_sdk is a separate module, and Zig only
+    // collects tests from a test compilation's root module — its file-scope
+    // tests (e.g. rent.zig's off-chain Rent.get() coverage) need their own
+    // test binary to run at all.
+    const sol_tests = b.addTest(.{ .root_module = sol_mod });
+    const run_sol_tests = b.addRunArtifact(sol_tests);
+    test_step.dependOn(&run_sol_tests.step);
+
     // `zig build` with no step also generates the IDLs.
     b.default_step = idl_step;
 }
