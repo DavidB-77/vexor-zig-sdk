@@ -9,15 +9,18 @@ Solana-loadable sBPF `.so` today, and is the community toolchain healthy enough 
 on?"* — and the answer is **yes**. **Phase B built the first original SDK code on top of
 that floor: [`vexor-sdk/`](./vexor-sdk) — the ergonomic + comptime-safety layer**
 (declarative comptime account validation, a typed entrypoint, Borsh, PDA/CPI helpers,
-sBPF-safe formatting). **Phase C added comptime Anchor-0.30 IDL generation. Phase D (this
-update) added variable-length Borsh (`Vec`/`Option`/`String`) and closed the previously
-open "Codama can consume this" gate** — see
-[Phase D](#phase-d-variable-length-borsh--the-codama-gate) below. Three real example
-programs (`counter`, `vault`, `memo`) and a live dual-oracle conformance run over the first
-two. See [Phase B: the vexor-sdk layer](#phase-b-the-vexor-sdk-layer) below.
+sBPF-safe formatting). **Phase C added comptime Anchor-0.30 IDL generation. Phase D added
+variable-length Borsh (`Vec`/`Option`/`String`) and closed the "Codama can consume this"
+gate. Phase E (this update) shipped the Anchor-parity constraint DSL
+(`has_one`/`seeds`+`bump`/`init`/`close`/`realloc`/`zero`/`rent_exempt`/`constraint`),
+first-class SPL Token + Token-2022 bindings, zero-copy account views, a comptime-parameterized
+`ContextN(N)` that lifts the fixed 64-account cap, and Rust-style data-enum Borsh/IDL** — see
+[Phase D](#phase-d-variable-length-borsh--the-codama-gate) below. Four example
+programs (`counter`, `vault`, `memo`, `escrow`) and a live dual-oracle conformance run.
+See [Phase B: the vexor-sdk layer](#phase-b-the-vexor-sdk-layer) below.
 Build and test instructions live in [`BUILDING.md`](./BUILDING.md) and [`TESTING.md`](./TESTING.md).
-Security audit, verifiable builds, SPL bindings, and the Anchor-parity constraint DSL are
-still roadmap, not code, and are called out honestly below.
+Security audit and reproducible/verifiable builds remain roadmap, not code, and are called
+out honestly below.
 
 If you only read one file, read [`PHASE-A-FINDINGS.md`](./PHASE-A-FINDINGS.md) — it is the
 authoritative spike writeup this README summarizes and links out from.
@@ -258,9 +261,11 @@ one row of an **exhaustive comptime-safety matrix** — every constraint above h
 positive (valid account passes) and a negative (violation → the *exact* mapped error) test,
 plus constraint combinations, multi-account schemas, and the zero-branch guarantee for
 unconstrained accounts. `vexor-sdk`'s host test suite was **58/58 passing** at the end of
-Phase B, **79/79** after Phase C added the IDL/errors layers, and **110/110**
+Phase B, **79/79** after Phase C added the IDL/errors layers, **110/110**
 after Phase D added variable-length Borsh (`Vec`/`Option`/`String`) and its IDL
-type nodes; the full breakdown and the matrix table are in
+type nodes, and **182/182** after Phase E added the constraint DSL, SPL/Token-2022
+bindings, zero-copy views, `ContextN(N)`, data-enums, and the vendored-SDK tests now
+collected; the full breakdown and the matrix table are in
 [`TESTING.md`](./TESTING.md).
 
 ### The example programs: `examples/counter/` and `examples/vault/`
@@ -333,8 +338,10 @@ conformance, now a real passing run rather than "two artifacts that agree"). Sti
 - **Phase D — a deployed flagship program** (the counter is an example, not a product) and
   the CU-vs-Anchor benchmark that turns "1776 CU" into a published "cheaper than Anchor"
   claim.
-- **Phase E — security audit, verifiable builds, first-class SPL/Token-2022 bindings**
-  (gap #5). `vexor-sdk` is testnet-grade exploratory code; **do not deploy it to mainnet**.
+- **Phase E — first-class SPL/Token-2022 bindings + the Anchor-parity constraint DSL +
+  zero-copy views + `ContextN(N)` + data-enums: now built** (gap #5, the code half). What
+  remains under gap #5 is the **security audit and reproducible/verifiable builds** — still
+  open. `vexor-sdk` is testnet-grade exploratory code; **do not deploy it to mainnet**.
 - Borsh `Vec`/`Option`/`String` (heap-backed, length-prefixed types) were queued here as
   Phase-C ergonomics work; **now built in Phase D — see [Phase D](#phase-d-variable-length-borsh--the-codama-gate) below.**
   A fuller CPI meta-builder remains open.
@@ -506,8 +513,8 @@ Called out so the emitted IDL's scope is not overstated:
 - **Schema-enforced PDA seeds**: `pda_seeds` is declarative metadata in Phase C
   (the runtime guard is still the handler's `deriveAndVerify`); a future phase
   turns it into an enforced `seeds`+`bump` constraint that subsumes the manual
-  call (part of the Anchor-parity constraint DSL, still queued — see Phase D's
-  "not done" list).
+  call (part of the Anchor-parity constraint DSL — **now built in Phase E**; see the
+  Phase D queue section, all delivered).
 - A generated TS/Rust client checked into the repo (the Codama gate renders one
   into a gitignored scratch dir as part of its proof, but nothing is committed).
 
@@ -627,27 +634,34 @@ npm run gate` — see [`BUILDING.md`](./BUILDING.md) §6 for the full walkthroug
 | Dual-oracle conformance (`zig build conformance`) | counter 1776 CU, vault 1793 CU | **unchanged** (Phase D touched neither program) |
 | Codama consumption | designed-for, not proven | **proven** (`tools/codama-gate`, 3/3 checks) |
 
-### What Phase D does not (yet) do — carried-forward Phase D queue
+### Phase D's carried-forward queue — now delivered in Phase E
 
-The framework-compatibility study's §4 "Phase D (flagship + SPL)" list is
-broader than the variable-length-Borsh P0 this update closes; the rest remains
-open, tracked, and deliberately NOT attempted here (each is its own
-significant unit of work):
+The framework-compatibility study's §4 "Phase D (flagship + SPL)" list was
+broader than the variable-length-Borsh P0 Phase D closed. **Phase E shipped the
+rest** (each was its own significant unit of work):
 
-- **Anchor-parity constraint DSL** — `has_one`, `seeds`+`bump` as an *enforced*
-  constraint (today `pda_seeds` is declarative IDL metadata only — see above),
-  `init`/`init_if_needed`, `zero`, `close`, `realloc`, `rent_exempt`,
-  `constraint = <expr>`.
-- **SPL Token + Token-2022(+extensions) bindings** — Pinocchio's crate set
-  (`pinocchio-token`/`-token-2022`/`-system`/`-associated-token-account`) is
-  the reference for scope; without these the SDK can't write the
-  most-CPI'd real-world programs.
-- **Zero-copy accounts** (`extern struct` POD views + `bytemuck`-style IDL
-  marker) and lifting the fixed `[64]Account` cap in `context.zig`.
-- **Data-enum Borsh/IDL support** (Rust-style `enum Foo { A(u32), B { x: u8 }
-  }`, not just the existing 1-byte-ordinal `enum(u8)`).
-- A `run_memo.zig` zbpf conformance runner + checked-in CU anchor for the new
-  example, matching `counter`/`vault`.
+- ✅ **Anchor-parity constraint DSL** — `has_one`, `seeds`+`bump` as an *enforced*
+  constraint (no longer declarative-only), `init`/`init_if_needed`, `zero`,
+  `close`, `realloc`, `rent_exempt`, `constraint = <expr>`. Error band 5000+.
+- ✅ **SPL Token + Token-2022(+extensions) bindings** — `token.zig` with
+  `MintView`/`AccountView` and a Token-2022 TLV extension walker. (Discovered +
+  encoded correctly: SPL `COption` is a **4-byte** tag in account STATE vs a
+  **1-byte** tag in instruction data — the two paths are separate.)
+- ✅ **Zero-copy accounts** — `zero_copy.zig` `View(T)` byte-offset accessors +
+  `pod_layout.zig`; and `ContextN(N)` lifts the fixed `[64]Account` cap
+  (`Context` = `ContextN(64)` alias; `TooManyAccounts` check).
+- ✅ **Data-enum Borsh/IDL support** — Rust-style `union(enum)` data-enums, with
+  IDL enum nodes corrected against the real otter-sec/anchor spec.
+- **Still open:** a `run_memo.zig` zbpf conformance runner + checked-in CU anchor
+  for the newer examples (matching `counter`/`vault`); Token-2022 extension
+  accessors beyond `ImmutableOwner`; and the security audit / reproducible builds.
+
+Two fixes also landed in Phase E's vendored base: `Rent.get()` returned
+uninitialized stack memory off-chain (host tests overflowed) — now returns
+cluster-default rent with a `Rent.test_override` hook for program-test; and the
+vendored `solana_program_sdk` module's own file-scope tests were never being
+collected (Zig only gathers tests from a test binary's root module) — both build
+entry points now compile a second test binary for it.
 
 ---
 
@@ -657,7 +671,7 @@ Two independent gates guard the repo — full details in [`TESTING.md`](./TESTIN
 mechanics in [`BUILDING.md`](./BUILDING.md):
 
 - **Host unit tests** — `zig build test` in [`vexor-sdk/`](./vexor-sdk) (vanilla Zig 0.15.2)
-  is the **canonical host-test entry point**: **110/110 passing** (also runnable from the repo
+  is the **canonical host-test entry point**: **182/182 passing** (also runnable from the repo
   root). Coverage: the exhaustive
   comptime-safety matrix (each of the six constraints × positive-pass + negative-exact-error,
   plus combinations, multi-account, and the zero-branch guarantee), Borsh round-trip of every
@@ -679,7 +693,7 @@ mechanics in [`BUILDING.md`](./BUILDING.md):
 
 | Layer | Command | Compiler | Gate |
 |---|---|---|---|
-| Host unit tests | `cd vexor-sdk && zig build test` | vanilla 0.15.2 | 110/110 tests |
+| Host unit tests | `cd vexor-sdk && zig build test` | vanilla 0.15.2 | 182/182 tests |
 | Conformance | `cd conformance && zig build conformance` | vanilla 0.15.2 + zbpf | r0 + mutation + exact CU |
 | Codama gate | `cd tools/codama-gate && npm run gate` | node/npm | 3/3 checks |
 
@@ -795,7 +809,7 @@ zig-solana-sdk-spike/
 │   ├── src/pda.zig              — PDA find/create + deriveAndVerify guard
 │   ├── src/cpi.zig              — typed invoke/invokeSigned + systemTransfer
 │   ├── src/fmt.zig              — sBPF-stack-safe integer logging
-│   └── build.zig(.zon)          — module + `zig build test` (110/110 host tests); selects the reify file by compiler version
+│   └── build.zig(.zon)          — module + `zig build test` (182/182 host tests); selects the reify file by compiler version
 ├── examples/counter/            — Phase B: real program (signer/owner/PDA/CPI); Phase C: program_idl manifest
 │   ├── idl.json                 — Phase C: emitted IDL (checked in)
 │   └── zig-out/lib/counter.so   — built sBPF object (EM_SBF), kept for reference/conformance

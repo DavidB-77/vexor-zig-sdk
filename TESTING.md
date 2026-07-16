@@ -24,15 +24,16 @@ All commands are core-pinned (`nice -n 19 ionice -c3 taskset -c 28-31`); see
 ```bash
 cd vexor-sdk
 nice -n 19 ionice -c3 taskset -c 28-31 /home/davidb/zig-0.15.2/zig build test --summary all
-# -> Build Summary: 3/3 steps succeeded; 110/110 tests passed
+# -> Build Summary: 3/3 steps succeeded; 182/182 tests passed
 ```
 
 `vexor-sdk/src/root.zig` uses `std.testing.refAllDecls(@This())`, so a single
 `zig build test` pulls in and runs the tests from **every** module. Current
-count: **110 tests** (79 through Phase C + 31 added in Phase D: variable-length
-Borsh — `Vec`/`Option`/`String` KATs, round-trips, nesting, and negative tests —
-plus the matching IDL type-node tests for `{"vec":...}`/`{"option":...}`/
-`"string"`/`"bytes"`). The same suite also runs from the repo root via
+count: **182 tests** (110 through Phase D + 72 added in/around Phase E: the
+constraint DSL, SPL Token/Token-2022 bindings, zero-copy `View(T)`, `ContextN(N)`,
+Rust-style data-enums, the off-chain `Rent.get()`/`test_override` fix, and the
+14 vendored `solana_program_sdk` file-scope tests that are now collected by a
+second test binary). The same suite also runs from the repo root via
 `zig build test`.
 
 | Module | Tests | What it proves |
