@@ -26,6 +26,8 @@
 //!   * `pod_layout` — Phase E: the shared fixed-size/POD type table
 //!     `borsh.zig` and `zero_copy.zig` both build on, so the two can never
 //!     silently diverge on what counts as "fixed-size."
+//!   * `syscalls` — Phase F: `sol_remaining_compute_units`/`sol_sha256`/
+//!     `sol_keccak256` bindings the vendored base SDK doesn't ship.
 
 const std = @import("std");
 
@@ -44,6 +46,12 @@ pub const fmt = @import("fmt.zig");
 pub const zero_copy = @import("zero_copy.zig");
 pub const pod_layout = @import("pod_layout.zig");
 pub const token = @import("token.zig");
+/// Phase F, gap 2: `sol_remaining_compute_units`/`sol_sha256`/
+/// `sol_keccak256` bindings the vendored base SDK doesn't ship (it has only
+/// `sol_blake3`, re-exported above via `sol.blake3`). See `syscalls.zig`'s
+/// module doc comment for the GITHUB-FIRST-verified signatures and why this
+/// lives here rather than patching the vendored tree.
+pub const syscalls = @import("syscalls.zig");
 
 // Convenience re-exports of the most-used base types.
 pub const PublicKey = sol.public_key.PublicKey;

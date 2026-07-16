@@ -361,6 +361,16 @@ fn writeInstructionAccounts(comptime ix: Instruction, writer: anytype) !void {
                         try writeJsonString(name, writer);
                         try writer.writeByte('}');
                     },
+                    // Phase F, gap 1: a runtime-instruction-arg seed. Shape
+                    // verified against `coral-xyz/anchor`
+                    // `idl/spec/src/lib.rs`'s `IdlSeed::Arg(IdlSeedArg{path})`
+                    // -> `{"kind":"arg","path":"<name>"}` (the same struct
+                    // Codama's `@codama/nodes-from-anchor` consumes).
+                    .arg => |name| {
+                        try writer.writeAll("{\"kind\":\"arg\",\"path\":");
+                        try writeJsonString(name, writer);
+                        try writer.writeByte('}');
+                    },
                 }
             }
             try writer.writeAll("]}");
@@ -603,6 +613,16 @@ fn validate(comptime program: Idl) void {
                                 @compileError("idl: instruction '" ++ ix.name ++ "' account '" ++
                                     f.name ++ "' pda seed references unknown account '" ++ ref ++ "'");
                         },
+                        // A `.arg` seed must name a real field of THIS
+                        // instruction's `Args` struct — checked here (unlike
+                        // `.account`'s deferred `@field` resolution in
+                        // `accounts.zig`, the IDL walker has `ix.Args` on
+                        // hand, so it can catch a typo at IDL-emission time).
+                        .arg => |ref| {
+                            if (!@hasField(ix.Args, ref))
+                                @compileError("idl: instruction '" ++ ix.name ++ "' account '" ++
+                                    f.name ++ "' pda seed references unknown arg '" ++ ref ++ "'");
+                        },
                     }
                 }
             }
@@ -782,6 +802,37 @@ test "idl: enforced `seeds` is preferred over metadata-only `pda_seeds` when bot
     const seeds = parsed.value.object.get("instructions").?.array.items[0].object.get("accounts").?.array.items[0].object.get("pda").?.object.get("seeds").?.array;
     // "new" = [110,101,119], NOT "old" = [111,108,100].
     try testing.expectEqual(@as(i64, 'n'), seeds.items[0].object.get("value").?.array.items[0].integer);
+}
+
+// Phase F, gap 1: a `.arg` seed emits Anchor's `IdlSeed::Arg` shape —
+// `{"kind":"arg","path":"<name>"}` — GITHUB-FIRST verified against
+// `coral-xyz/anchor` `idl/spec/src/lib.rs`'s `IdlSeedArg{ path: String }`
+// (the same struct Codama's `@codama/nodes-from-anchor` consumes), NOT
+// assumed from memory.
+test "idl: seeds .arg emits Anchor's {\"kind\":\"arg\",\"path\":...} shape" {
+    const P: Idl = .{
+        .name = "argseed",
+        .address = "ArgSd111111111111111111111111111111111111111",
+        .instructions = &.{.{
+            .name = "go",
+            .discriminator = &.{0},
+            .Args = struct { epoch: u64 },
+            .Accounts = accounts.Accounts(&.{.{ .name = "journal", .constraint = .{
+                .seeds = &.{ .{ .literal = "journal" }, .{ .arg = "epoch" } },
+            } } }),
+        }},
+    };
+    const json = try toOwnedJson(P, testing.allocator);
+    defer testing.allocator.free(json);
+    const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, json, .{});
+    defer parsed.deinit();
+    const seeds = parsed.value.object.get("instructions").?.array.items[0].object.get("accounts").?.array.items[0].object.get("pda").?.object.get("seeds").?.array;
+    try testing.expectEqualStrings("const", seeds.items[0].object.get("kind").?.string);
+    try testing.expectEqualStrings("arg", seeds.items[1].object.get("kind").?.string);
+    try testing.expectEqualStrings("epoch", seeds.items[1].object.get("path").?.string);
+    // No stray "value"/"account" keys on an arg-kind seed node.
+    try testing.expect(seeds.items[1].object.get("value") == null);
+    try testing.expect(seeds.items[1].object.get("account") == null);
 }
 
 test "idl: has_one emits Anchor's account-level \"relations\" field" {

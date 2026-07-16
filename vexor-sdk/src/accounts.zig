@@ -105,7 +105,98 @@ pub const Seed = union(enum) {
     /// The 32-byte key of another account in the SAME schema, referenced by
     /// its schema field name (e.g. `"authority"`).
     account: []const u8,
+    /// Phase F, gap 1: a RUNTIME instruction-arg value, referenced by its
+    /// field name in the SAME `Args` struct `parse`/`applyInit` are called
+    /// with (e.g. `"epoch"` for `Args{ epoch: u64, ... }`). Mirrors Anchor's
+    /// IDL `seeds = [..., arg.epoch.key().as_ref()]` / `IdlSeed::Arg{ path }`
+    /// (verified against `coral-xyz/anchor` `idl/spec/src/lib.rs`,
+    /// `{"kind":"arg","path":"<name>"}`). Resolved at `parse`/`applyInit`
+    /// call time via `@field(args, name)` — see `encodeArgSeed` for the
+    /// supported field types and their wire encoding. Unlike `.account`,
+    /// `.arg` seeds are NOT subject to `validateOrdering`'s "must be an
+    /// earlier-declared field" rule (an instruction arg has no schema
+    /// position); an unresolvable name is a comptime error at the `parse`
+    /// call site (via `@field`), not caught earlier — the same deferred-
+    /// resolution precedent `BumpSource.arg` already established.
+    arg: []const u8,
 };
+
+/// Max bytes `encodeArgSeed` will write into a caller-provided seed-arg
+/// scratch slot. Generous enough for the common cases (any integer up to
+/// u256, or a raw 32-byte array/pubkey) without making every `parse`/
+/// `applyInit` stack frame pay for an unbounded seed.
+const MAX_ARG_SEED_LEN = 32;
+
+/// Encode one `Seed.arg` value's raw seed bytes into `storage` (comptime-
+/// dispatched on `T`, the Zig type of the `Args` field named by the seed):
+///   * any integer type -> its little-endian bytes (Anchor/Solana convention
+///     for a scalar seed, e.g. `epoch.to_le_bytes()`), width = `@sizeOf(T)`.
+///   * `[]const u8` / `[]u8` -> used directly, no copy (the slice must
+///     outlive the seed's use, same requirement `.literal` already has).
+///   * `[N]u8` -> copied into `storage` (a fixed array is a value, not a
+///     slice; its backing may not outlive the caller's stack frame otherwise).
+/// Any other type is a `@compileError` naming the offending type and field —
+/// loud, never a silent wrong-byte encode.
+fn encodeArgSeed(comptime T: type, val: T, storage: *[MAX_ARG_SEED_LEN]u8) []const u8 {
+    switch (@typeInfo(T)) {
+        .int => {
+            const n = @sizeOf(T);
+            if (n > MAX_ARG_SEED_LEN) @compileError(
+                "accounts: seed .arg integer type too wide (max " ++
+                    std.fmt.comptimePrint("{d}", .{MAX_ARG_SEED_LEN}) ++ " bytes): " ++ @typeName(T),
+            );
+            std.mem.writeInt(T, storage[0..n], val, .little);
+            return storage[0..n];
+        },
+        .pointer => |info| {
+            if (info.size == .slice and info.child == u8) return val;
+            @compileError("accounts: seed .arg type not supported (expected an integer, []const u8, or [N]u8): " ++ @typeName(T));
+        },
+        .array => |info| {
+            if (info.child != u8) @compileError("accounts: seed .arg array type not supported (expected [N]u8): " ++ @typeName(T));
+            if (info.len > MAX_ARG_SEED_LEN) @compileError(
+                "accounts: seed .arg array too large (max " ++
+                    std.fmt.comptimePrint("{d}", .{MAX_ARG_SEED_LEN}) ++ " bytes): " ++ @typeName(T),
+            );
+            @memcpy(storage[0..info.len], &val);
+            return storage[0..info.len];
+        },
+        else => @compileError("accounts: seed .arg type not supported (expected an integer, []const u8, or [N]u8): " ++ @typeName(T)),
+    }
+}
+
+/// Materialize a `seeds` list to raw byte slices at runtime, resolving
+/// `.account` against `bound_ptr` (a sibling account bound EARLIER in the
+/// schema — see `validateOrdering`) and `.arg` against `args` (the SAME
+/// `Args` value the caller passed to `parse`/threaded through `applyInit`).
+/// Shared by BOTH `computeSeedBump` (the enforced `seeds` check) and
+/// `applyInit`'s CPI signer-seeds assembly, so the two can never resolve a
+/// seed differently. `key_storage`/`arg_storage` are caller-owned backing
+/// arrays (one slot per seed) whose lifetime must cover the returned array's
+/// use — both call sites keep them as local `var`s in the same stack frame.
+fn resolveSeedBytes(
+    comptime sd: []const Seed,
+    bound_ptr: anytype,
+    args: anytype,
+    key_storage: *[sd.len]PublicKey,
+    arg_storage: *[sd.len][MAX_ARG_SEED_LEN]u8,
+) [sd.len][]const u8 {
+    var seed_bytes: [sd.len][]const u8 = undefined;
+    inline for (sd, 0..) |seed, si| {
+        switch (seed) {
+            .literal => |lit| seed_bytes[si] = lit,
+            .account => |name| {
+                key_storage[si] = @field(bound_ptr.*, name).id();
+                seed_bytes[si] = &key_storage[si].bytes;
+            },
+            .arg => |name| {
+                const val = @field(args, name);
+                seed_bytes[si] = encodeArgSeed(@TypeOf(val), val, &arg_storage[si]);
+            },
+        }
+    }
+    return seed_bytes;
+}
 
 /// Anchor `has_one`: the schema field name of the OTHER account whose key
 /// must equal `data_ref_field` read out of THIS account's data.
@@ -282,6 +373,12 @@ fn validateOrdering(comptime schema: []const Field) void {
                 for (sd) |seed| switch (seed) {
                     .literal => {},
                     .account => |name| assertEarlier(schema, i, name, "seeds"),
+                    // `.arg` names an `Args` field, not a schema account — no
+                    // schema-ordering relationship to check (its existence in
+                    // the concrete `Args` type is checked at the `parse` call
+                    // site via `@field`, same deferred-resolution precedent
+                    // as `BumpSource.arg`).
+                    .arg => {},
                 };
             }
             if (f.constraint.init) |init_c| assertEarlier(schema, i, init_c.payer, "init.payer");
@@ -397,7 +494,7 @@ pub fn Accounts(comptime schema: []const Field) type {
                 // has_one can see a freshly-init'ed account's final state).
                 // `close` is NOT applied here — see the module doc comment;
                 // it is a method the handler calls explicitly.
-                if (comptime f.constraint.init) |init_c| try applyInit(f.name, f.constraint, init_c, ctx, &bound, &bumps);
+                if (comptime f.constraint.init) |init_c| try applyInit(f.name, f.constraint, init_c, ctx, &bound, &bumps, args);
                 if (comptime f.constraint.realloc) |realloc_c| try applyRealloc(f.name, realloc_c, &bound);
             }
             return if (comptime has_seeds) .{ .bound = bound, .bumps = bumps } else bound;
@@ -487,16 +584,8 @@ pub fn Accounts(comptime schema: []const Field) type {
         ///     read from the instruction `Args` at runtime.
         fn computeSeedBump(comptime sd: []const Seed, comptime c: Constraint, acc: Account, bound: *const Self, ctx: *const Context, args: anytype) Error!u8 {
             var seed_key_storage: [sd.len]PublicKey = undefined;
-            var seed_bytes: [sd.len][]const u8 = undefined;
-            inline for (sd, 0..) |seed, si| {
-                switch (seed) {
-                    .literal => |lit| seed_bytes[si] = lit,
-                    .account => |name| {
-                        seed_key_storage[si] = @field(bound.*, name).id();
-                        seed_bytes[si] = &seed_key_storage[si].bytes;
-                    },
-                }
-            }
+            var arg_storage: [sd.len][MAX_ARG_SEED_LEN]u8 = undefined;
+            const seed_bytes = resolveSeedBytes(sd, bound, args, &seed_key_storage, &arg_storage);
             const program_id: PublicKey = if (comptime c.seeds_program) |p| p else ctx.program_id.*;
 
             if (comptime c.bump == null) {
@@ -530,7 +619,7 @@ pub fn Accounts(comptime schema: []const Field) type {
         /// this repo's vendored base SDK returns UNINITIALIZED memory for
         /// off-chain (not a documented default) — verified this pass by
         /// direct probe, not assumed — so it is conformance-only too.
-        fn applyInit(comptime field_name: [:0]const u8, comptime c: Constraint, comptime init_c: Init, ctx: *const Context, bound: *Self, bumps: *const BumpMap) Error!void {
+        fn applyInit(comptime field_name: [:0]const u8, comptime c: Constraint, comptime init_c: Init, ctx: *const Context, bound: *Self, bumps: *const BumpMap, args: anytype) Error!void {
             const acc = @field(bound.*, field_name);
 
             const base_space: usize = switch (init_c.space) {
@@ -561,16 +650,8 @@ pub fn Accounts(comptime schema: []const Field) type {
 
             const signer_seeds: []const []const []const u8 = if (comptime c.seeds) |sd| blk: {
                 var seed_key_storage: [sd.len]PublicKey = undefined;
-                var seed_bytes: [sd.len][]const u8 = undefined;
-                inline for (sd, 0..) |seed, si| {
-                    switch (seed) {
-                        .literal => |lit| seed_bytes[si] = lit,
-                        .account => |name| {
-                            seed_key_storage[si] = @field(bound.*, name).id();
-                            seed_bytes[si] = &seed_key_storage[si].bytes;
-                        },
-                    }
-                }
+                var arg_storage: [sd.len][MAX_ARG_SEED_LEN]u8 = undefined;
+                const seed_bytes = resolveSeedBytes(sd, bound, args, &seed_key_storage, &arg_storage);
                 const bump = @field(bumps.*, field_name).?;
                 var bump_byte = [1]u8{bump};
                 var full_seeds: [sd.len + 1][]const u8 = undefined;
@@ -1356,4 +1437,174 @@ test "accounts: init_if_needed re-validate path checks SPACE before ever touchin
     });
     const ctx = ctxWith(&.{ mkAccount(&payer_data), backing.account() });
     try testing.expectError(Error.SpaceMismatch, Schema.parse(&ctx, .{}));
+}
+
+// =============================================================================
+// Phase F, gap 1: `seeds` with a RUNTIME-instruction-arg-derived `Seed.arg`
+// (paralleling `BumpSource.arg`, which already existed for the BUMP alone).
+// Resolved via `resolveSeedBytes`/`encodeArgSeed`, shared by BOTH
+// `computeSeedBump` (the enforced check exercised below) and `applyInit`'s
+// CPI signer-seeds assembly — the two can never resolve a seed differently
+// because they call the SAME function. `applyInit`'s own CreateAccount CPI
+// EXECUTION remains conformance-only for ANY seed source (not just `.arg`)
+// — see the "init (CPI-driving paths)" section above for the pre-existing,
+// independently-documented `Rent.get()` host limitation that predates this
+// gap and applies regardless of seed source. These tests instead prove
+// seed+bump CORRECTNESS through the public `seeds` constraint — the exact
+// mechanism `applyInit` reuses for its signer seeds — which is the
+// host-testable half the Phase F acceptance bar asks for ("at minimum
+// assert the constructed ... seeds/bump are correct").
+// =============================================================================
+
+test "accounts: seeds .arg — u64 runtime arg PDA derives and validates (POSITIVE), correct bump" {
+    const program_id = comptime PublicKey.comptimeFromBase58("11111111111111111111111111111111");
+    var epoch_bytes: [8]u8 = undefined;
+    std.mem.writeInt(u64, &epoch_bytes, 42, .little);
+    const derived = try pda.find(.{ "journal", &epoch_bytes }, program_id);
+
+    var d = mkData(.{ .id = derived.address });
+    const Schema = Accounts(&.{.{ .name = "journal", .constraint = .{
+        .seeds = &.{ .{ .literal = "journal" }, .{ .arg = "epoch" } },
+        .seeds_program = program_id,
+    } }});
+    const ctx = ctxWith(&.{mkAccount(&d)});
+    const r = try Schema.parse(&ctx, .{ .epoch = @as(u64, 42) });
+    try testing.expectEqual(derived.bump_seed[0], r.bumps.journal.?);
+}
+
+test "accounts: seeds .arg NEGATIVE — the wrong arg value is rejected" {
+    const program_id = comptime PublicKey.comptimeFromBase58("11111111111111111111111111111111");
+    var epoch_bytes: [8]u8 = undefined;
+    std.mem.writeInt(u64, &epoch_bytes, 42, .little);
+    const derived = try pda.find(.{ "journal", &epoch_bytes }, program_id);
+
+    var d = mkData(.{ .id = derived.address }); // the PDA for epoch=42
+    const Schema = Accounts(&.{.{ .name = "journal", .constraint = .{
+        .seeds = &.{ .{ .literal = "journal" }, .{ .arg = "epoch" } },
+        .seeds_program = program_id,
+    } }});
+    const ctx = ctxWith(&.{mkAccount(&d)});
+    // The account IS a real journal PDA, but for epoch=42, not epoch=43 —
+    // must be rejected, exactly like the existing `.account`/`.literal`
+    // "wrong seed" tests.
+    try testing.expectError(Error.SeedsMismatch, Schema.parse(&ctx, .{ .epoch = @as(u64, 43) }));
+}
+
+test "accounts: seeds .arg — combined with .literal AND .account seeds (three-seed derivation)" {
+    const program_id = comptime PublicKey.comptimeFromBase58("Coun1er1111111111111111111111111111111111111");
+    const authority_key = [_]u8{0x11} ** 32;
+    var epoch_bytes: [8]u8 = undefined;
+    std.mem.writeInt(u64, &epoch_bytes, 7, .little);
+    const derived = try pda.find(.{ "counter", &authority_key, &epoch_bytes }, program_id);
+
+    var authority_data = mkData(.{ .id = PublicKey.from(authority_key) });
+    var state_data = mkData(.{ .id = derived.address });
+    const Schema = Accounts(&.{
+        .{ .name = "authority", .constraint = .{} },
+        .{ .name = "state", .constraint = .{
+            .seeds = &.{ .{ .literal = "counter" }, .{ .account = "authority" }, .{ .arg = "epoch" } },
+            .seeds_program = program_id,
+        } },
+    });
+    const ctx = ctxWith(&.{ mkAccount(&authority_data), mkAccount(&state_data) });
+    const r = try Schema.parse(&ctx, .{ .epoch = @as(u64, 7) });
+    try testing.expectEqual(derived.bump_seed[0], r.bumps.state.?);
+}
+
+test "accounts: seeds .arg — explicit .constant bump uses the createProgramAddress fast path" {
+    const program_id = comptime PublicKey.comptimeFromBase58("11111111111111111111111111111111");
+    const epoch: u64 = 9;
+    // `.bump = .constant(...)` lives in the comptime `schema`, so the bump
+    // itself must be comptime-known — derive it via `comptimeFindProgramAddress`
+    // (matching the existing "seeds (.constant bump)" test's precedent),
+    // not the runtime `pda.find`.
+    const epoch_bytes = comptime blk: {
+        var b: [8]u8 = undefined;
+        std.mem.writeInt(u64, &b, 9, .little);
+        break :blk b;
+    };
+    const canonical = comptime PublicKey.comptimeFindProgramAddress(.{ "journal", &epoch_bytes }, program_id);
+    const bump = canonical.bump_seed[0];
+
+    const Schema = Accounts(&.{.{ .name = "journal", .constraint = .{
+        .seeds = &.{ .{ .literal = "journal" }, .{ .arg = "epoch" } },
+        .bump = .{ .constant = bump },
+        .seeds_program = program_id,
+    } }});
+
+    var good = mkData(.{ .id = canonical.address });
+    _ = try Schema.parse(&ctxWith(&.{mkAccount(&good)}), .{ .epoch = epoch });
+
+    var wrong = mkData(.{ .id = canonical.address });
+    try testing.expectError(Error.SeedsMismatch, Schema.parse(&ctxWith(&.{mkAccount(&wrong)}), .{ .epoch = epoch + 1 }));
+}
+
+test "accounts: seeds .arg — a raw []const u8 instruction arg is used directly as seed bytes" {
+    const program_id = comptime PublicKey.comptimeFromBase58("11111111111111111111111111111111");
+    const name: []const u8 = "alice";
+    const derived = try pda.find(.{ "profile", name }, program_id);
+
+    var d = mkData(.{ .id = derived.address });
+    const Schema = Accounts(&.{.{ .name = "profile", .constraint = .{
+        .seeds = &.{ .{ .literal = "profile" }, .{ .arg = "name" } },
+        .seeds_program = program_id,
+    } }});
+    const ctx = ctxWith(&.{mkAccount(&d)});
+    const r = try Schema.parse(&ctx, .{ .name = name });
+    try testing.expectEqual(derived.bump_seed[0], r.bumps.profile.?);
+}
+
+test "accounts: seeds .arg — a fixed [N]u8 instruction arg is copied and matches derivation" {
+    const program_id = comptime PublicKey.comptimeFromBase58("11111111111111111111111111111111");
+    const key_bytes = [_]u8{0x77} ** 32;
+    const derived = try pda.find(.{ "wrapped", &key_bytes }, program_id);
+
+    var d = mkData(.{ .id = derived.address });
+    const Schema = Accounts(&.{.{ .name = "state", .constraint = .{
+        .seeds = &.{ .{ .literal = "wrapped" }, .{ .arg = "key" } },
+        .seeds_program = program_id,
+    } }});
+    const ctx = ctxWith(&.{mkAccount(&d)});
+    const r = try Schema.parse(&ctx, .{ .key = key_bytes });
+    try testing.expectEqual(derived.bump_seed[0], r.bumps.state.?);
+}
+
+test "accounts: seeds .arg — an arg-only seed at field index 0 needs no earlier-declared account (ordering)" {
+    // Unlike `.account`, `.arg` seeds reference the instruction Args, not a
+    // sibling schema field — `validateOrdering` must NOT require anything
+    // "earlier" for them. A single-field schema whose ONLY field uses an
+    // `.arg` seed compiling and parsing successfully is the proof: if
+    // `validateOrdering` mis-treated `.arg` like `.account`, this schema
+    // would be a @compileError (no field is "earlier" than index 0).
+    const program_id = comptime PublicKey.comptimeFromBase58("11111111111111111111111111111111");
+    var epoch_bytes: [8]u8 = undefined;
+    std.mem.writeInt(u64, &epoch_bytes, 1, .little);
+    const derived = try pda.find(.{ "solo", &epoch_bytes }, program_id);
+    var d = mkData(.{ .id = derived.address });
+    const Schema = Accounts(&.{.{ .name = "state", .constraint = .{
+        .seeds = &.{ .{ .literal = "solo" }, .{ .arg = "epoch" } },
+        .seeds_program = program_id,
+    } }});
+    _ = try Schema.parse(&ctxWith(&.{mkAccount(&d)}), .{ .epoch = @as(u64, 1) });
+}
+
+// Anchors the ACTUAL derivation `zprofile`'s `initialize_journal` uses
+// post-migration (Phase F acceptance proof — see PHASE-F-PROGRESS.log and
+// `/home/davidb/zprofile/src/main.zig`): `["journal", epoch_le_bytes]`
+// under the real `ZprofiLe...` program id, now expressed as an ENFORCED
+// `seeds` constraint instead of a hand-rolled `pda.deriveAndVerify` call.
+test "accounts: seeds .arg — zprofile journal-PDA scheme is reproducible through the DSL" {
+    const program_id = comptime PublicKey.comptimeFromBase58("ZprofiLe11111111111111111111111111111111111");
+    const epoch: u64 = 12345;
+    var epoch_bytes: [8]u8 = undefined;
+    std.mem.writeInt(u64, &epoch_bytes, epoch, .little);
+    const derived = try pda.find(.{ "journal", &epoch_bytes }, program_id);
+
+    var d = mkData(.{ .id = derived.address });
+    const Schema = Accounts(&.{.{ .name = "journal", .constraint = .{
+        .seeds = &.{ .{ .literal = "journal" }, .{ .arg = "epoch" } },
+        .seeds_program = program_id,
+    } }});
+    const r = try Schema.parse(&ctxWith(&.{mkAccount(&d)}), .{ .epoch = epoch });
+    try testing.expectEqual(derived.bump_seed[0], r.bumps.journal.?);
 }
