@@ -58,8 +58,8 @@ part of a broader "full Zig stack" ambition (see [§3](#3-the-full-zig-stack-dua
 | Layer | Repo | Role | Status |
 |---|---|---|---|
 | Validator | Vexor (private, testnet) | Runs a Zig sBPF VM live, votes on Solana testnet | Live, iterating |
-| **sBPF VM (standalone)** | [`zbpf`](https://github.com/DavidB-77/zbpf) | Byte/CU-exact sBPF VM extracted from Vexor's validator, embeddable stand-alone (no Bank/AccountsDb/consensus) | Public, M1 (load+verify+execute one instruction; KAT'd against **this repo's** `hello_zig.so`) |
-| Program-test harness | `vexor-program-test` | In-tree module of the Vexor validator monorepo; drives a `.so` + account snapshots through Vexor's VM and reports `r0`/logs/CU, headless | In-tree, M1, not yet a standalone public repo |
+| **sBPF VM (standalone)** | [`zbpf`](https://github.com/DavidB-77/zbpf) | Byte/CU-exact sBPF VM extracted from Vexor's validator, embeddable stand-alone (no Bank/AccountsDb/consensus) | Public, initial milestone (load+verify+execute one instruction; KAT'd against **this repo's** `hello_zig.so`) |
+| Program-test harness | `vexor-program-test` | In-tree module of the Vexor validator monorepo; drives a `.so` + account snapshots through Vexor's VM and reports `r0`/logs/CU, headless | In-tree, initial milestone, not yet a standalone public repo |
 | **This repo — Zig program SDK** | `zig-solana-sdk-spike` | Write Solana programs in Zig, compiled to sBPF | **Phase A only**: toolchain proven, SDK vendored for evaluation, no original SDK code written yet |
 
 Phase A deliberately does the smallest possible thing: clone the community SDK, compile one
@@ -187,8 +187,8 @@ in [§6](#6-roadmap-to-a-production-sdk).
 
 ### Toolchain health assessment
 
-- SDK (`solana-program-sdk-zig`) last commit **2026-07-04** ("Bump to Zig 0.16"); steady
-  release cadence through tag **v0.18.0**.
+- SDK (`solana-program-sdk-zig`) most recent commit at time of writing ("Bump
+  to Zig 0.16"); steady release cadence through tag **v0.18.0**.
 - The maintainer rebases onto new upstream Zig releases within weeks of each Zig release
   (`v0.16.3`→Zig 0.14.0, `v0.17.x`→Zig 0.15.0, `v0.18.0`→Zig 0.16.0).
 - Compiler release used here, `solana-v1.53.0`, matches this box's `cargo-build-sbf`
@@ -360,10 +360,9 @@ fans that IDL out into typed clients in many languages. **Most alternative SDKs
 die at exactly this gap.** Phase C emits the **Anchor 0.30+ IDL shape**
 (`metadata.spec = "0.1.0"`) — the modern interop lingua franca — and
 deliberately does NOT emit the legacy pre-0.30 shape (a dead end). Phase C was
-built against the framework-compatibility study
-(`vexor-research/design-docs/ZIG-SDK-FRAMEWORK-COMPATIBILITY-AND-DIFFERENTIATION-2026-07-13.md`)
-and implements its MUST-FIX list, including **two real wire-contract bugs found
-by the study and fixed here** (below).
+built against an internal framework-compatibility study and implements its
+MUST-FIX list, including **two real wire-contract bugs found by the study
+and fixed here** (below).
 
 ### The program is its own IDL (single source of truth)
 
@@ -533,8 +532,8 @@ all three. Phase D closes that gap and, with it, proves the previously
 ### The wire format, and the Zig-type mapping
 
 Verified against the Borsh reference specification
-(`github.com/near/borsh`, `README.md`, re-checked 2026-07-14 — the same rules
-borsh-rs, and hence Anchor, implement):
+(`github.com/near/borsh`, `README.md` — the same rules borsh-rs, and hence
+Anchor, implement):
 
 | Borsh construct | Wire format | Zig type this SDK uses |
 |---|---|---|
@@ -607,7 +606,8 @@ the generated client." `tools/codama-gate/` (node/npm, deliberately **not**
 wired into `zig build`) builds exactly that, scoped to `examples/memo`'s new
 types, against the real, current upstream packages
 (`@codama/nodes-from-anchor@1.5.2`, `@codama/renderers-js@2.3.0`,
-`codama@1.9.0` — verified latest on the npm registry, 2026-07-14):
+`codama@1.9.0` — verified against the latest versions on the npm registry
+at time of writing):
 
 1. **Structural** — `rootNodeFromAnchor(examples/memo/idl.json)` produces
    exactly the node shapes predicted above for every new type token.
@@ -725,7 +725,7 @@ currently offers:
           └──────── diff r0, logs, per-account bytes, CU ──────┘
 ```
 
-This is not hypothetical wiring: **`zbpf`'s own M1 milestone gate reuses `hello_zig.so`
+This is not hypothetical wiring: **`zbpf`'s own initial-milestone gate reuses `hello_zig.so`
 built in this repo** as its known-answer test — asserting `r0 == 0`, the exact log line
 `"Hello world from Zig!"`, and `consumed_cu == 105`, matching Vexor's in-tree
 `vexor-program-test` harness output for identical inputs. The artifact this spike produced
@@ -963,15 +963,20 @@ pre-production and testnet-grade exploratory work, not a shipping alternative to
 **This repo's own content** — the Phase-A `hello/` sample, `PHASE-A-FINDINGS.md`, this
 README, **and the Phase-B original SDK code** ([`vexor-sdk/`](./vexor-sdk), the
 `examples/counter` + `examples/vault` programs, and the `conformance/` runners) — is
-license **TBD**. Phase B is the first original authorship in this repo (the comptime-safety
-layer, Borsh/PDA/CPI/fmt helpers, and the dual-oracle runners are new work; the vendored
-`solana-program-sdk-zig/` remains unmodified upstream); a license will be chosen once this
-project moves from spike to an actual maintained fork/contribution (Apache-2.0, matching the
-upstream SDK, is the likely default — stated here honestly as not yet decided rather than
-assumed).
+licensed **Apache-2.0** (see the top-level [`LICENSE`](./LICENSE) and [`NOTICE`](./NOTICE)),
+matching the upstream SDK and the rest of the Vexor ecosystem. Phase B is the first
+original authorship in this repo (the comptime-safety layer, Borsh/PDA/CPI/fmt
+helpers, and the dual-oracle runners are new work; the vendored
+`solana-program-sdk-zig/` remains unmodified upstream and keeps its own,
+separate upstream `LICENSE` file — see `solana-program-sdk-zig/LICENSE` and the
+top-level `NOTICE` for that distinction).
 
 **Sibling Vexor-stack projects referenced above** — [`zbpf`](https://github.com/DavidB-77/zbpf)
 is a separate, independently-licensed public repository (Apache-2.0); `vexor-program-test`
 is an in-tree module of the private Vexor validator monorepo, not yet extracted to a
 standalone public repo. Neither is vendored into or governed by this repository — they are
 linked here only to document the "full Zig stack" architecture this spike is one layer of.
+
+---
+
+Apache-2.0. Part of the Vexor ecosystem — vexornode.xyz.

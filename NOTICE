@@ -1,0 +1,15 @@
+vexor-zig-sdk — a Zig SDK for writing Solana programs, compiled to sBPF.
+Copyright (c) 2026 the Vexor authors.
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This repo's own original code — the Phase-A `hello/` sample,
+`PHASE-A-FINDINGS.md`, this README, and the Phase-B original SDK code
+(`vexor-sdk/`, the `examples/counter` and `examples/vault` programs, and the
+`conformance/` runners) — is licensed Apache-2.0 under the top-level LICENSE
+in this repository.
+
+The vendored `solana-program-sdk-zig/` subtree is an unmodified snapshot of
+joncinque/solana-program-sdk-zig and keeps its own upstream LICENSE file
+(`solana-program-sdk-zig/LICENSE`, also Apache-2.0) unchanged. That subtree
+is not covered by this repository's top-level LICENSE/NOTICE — it carries
+its own upstream license terms verbatim.
