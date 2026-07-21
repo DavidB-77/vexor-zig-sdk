@@ -29,12 +29,12 @@ nice -n 19 ionice -c3 taskset -c 28-31 zig build test --summary all
 
 `vexor-sdk/src/root.zig` uses `std.testing.refAllDecls(@This())`, so a single
 `zig build test` pulls in and runs the tests from **every** module. Current
-count: **200 tests** (182 through Phase E — see the module-by-module breakdown
-below, which reflects that snapshot — plus 18 more added in Phase F: the
-runtime-arg-seeded PDA (`Seed.arg`) work and the additional syscall bindings,
+count: **200 tests** (182 through Phase E, plus 18 more added in Phase F: the
+runtime-arg-seeded PDA (`Seed.arg`) work and the additional syscall bindings)
 across two test binaries — one for `vexor-sdk` itself, one collecting the
-14 vendored `solana_program_sdk` file-scope tests). The same suite also runs
-from the repo root via `zig build test`.
+14 vendored `solana_program_sdk` file-scope tests. The module-by-module
+breakdown below is an earlier (pre-Phase-E) snapshot, not a live total. The
+same suite also runs from the repo root via `zig build test`.
 
 | Module | Tests | What it proves |
 |---|---:|---|
