@@ -1,7 +1,7 @@
 # Phase-A Feasibility Spike — Zig → Solana sBPF SDK
 
 **Date:** 2026-07-12
-**Box:** live-validator host (heavy work core-pinned to 28-31; validator/vexor-next/forensics untouched)
+**Box:** live-validator host (heavy work core-pinned to 28-31; validator/forensics untouched)
 **Question answered:** *Can we compile a Zig program to a Solana-loadable sBPF `.so` today, and what is the state of the community `solana-zig` toolchain?*
 
 **Verdict: YES.** A hello-world Zig program was compiled to a valid sBPF `.so` (`e_machine = 263 / EM_SBF`, correct entrypoint, syscall relocations) using the community `solana-zig` compiler. Toolchain is **actively maintained** and healthy.
@@ -36,7 +36,7 @@
 - Sister packages exist (base58, bincode, borsh, SPL, mpl-token-metadata — all under `joncinque/*`), and a full example repo `solana-helloworld-zig`.
 
 ### Version alignment vs our vanilla Zig 0.15.2
-- We have vanilla **Zig 0.15.2** at `/home/davidb/zig-0.15.2/zig`.
+- We have vanilla **Zig 0.15.2** available as `zig` on `PATH`.
 - **You never build programs with vanilla Zig** — it has no `sbf` arch (see §2). You use the downloaded patched compiler, which is currently **Zig 0.16.0**.
 - So the practical "gap" is one minor version between our vanilla (0.15.2) and their current compiler (0.16.0). It does **not** block anything: the patched compiler is self-contained. It only matters if we (a) want to build the SDK's *host-side* unit tests with our own Zig, or (b) fork the bootstrap and rebase it ourselves.
 
@@ -47,7 +47,7 @@
 ### Recipe (reproducible)
 ```bash
 # 1. Get the SDK + patched compiler (core-pinned on this box)
-cd /home/davidb/zig-solana-sdk-spike
+cd zig-solana-sdk-spike
 git clone https://github.com/joncinque/solana-program-sdk-zig
 cd solana-program-sdk-zig
 ./install-solana-zig.sh            # downloads solana-v1.53.0 compiler -> ./solana-zig/ (Zig 0.16.0)
@@ -64,7 +64,7 @@ cd solana-program-sdk-zig
 #    build.zig.zon: path dependency on ../solana-program-sdk-zig
 
 # 3. Build
-cd /home/davidb/zig-solana-sdk-spike/hello
+cd zig-solana-sdk-spike/hello
 ../solana-program-sdk-zig/solana-zig/zig build --summary all
 #  -> zig-out/lib/hello_zig.so   (1376 bytes)
 ```
@@ -93,7 +93,7 @@ This is a well-formed, Solana-loadable program object. (Not deployed anywhere, p
 - `solana.print("...", .{})` (the README's formatted-print) **fails to build**: Zig's `std.fmt` pulls in `compiler_rt` big-integer division (`__udivei4`/`__umodei4`, ~16 KB frame) which **overflows the 4096-byte sBPF stack frame** → hard compile error. Plain `solana.log.log("literal")` works. Formatted logging on-chain needs care (bounded int types / avoid the generic formatter path). Worth flagging as an SDK ergonomics/robustness item.
 
 ### Vanilla Zig 0.15.2 cannot do this
-`/home/davidb/zig-0.15.2/zig build-lib -target sbf-solana …` → **`error: unknown architecture: 'sbf'`**. Vanilla exposes `bpfel`/`bpfeb` but not Solana's `sbf`. Confirms the patched bootstrap compiler is mandatory; there is no cheap vanilla-Zig path to a loadable Solana object today.
+`zig build-lib -target sbf-solana …` → **`error: unknown architecture: 'sbf'`**. Vanilla exposes `bpfel`/`bpfeb` but not Solana's `sbf`. Confirms the patched bootstrap compiler is mandatory; there is no cheap vanilla-Zig path to a loadable Solana object today.
 
 ### Solana CLI present on box (noted, not used to deploy)
 `solana 4.0.0-beta.7 (Agave)`, `solana-test-validator`, `agave-ledger-tool`, `cargo-build-sbf 4.0.0` (platform-tools **v1.53**). Available for a future Phase-A.2 conformance run (deploy hello.so to a *local* test-validator + run through Vexor's VM as dual oracle) — deliberately NOT done tonight.
@@ -130,7 +130,7 @@ Rationale in one line: **the community solved the *compiler* problem; the un-sol
 
 ## 5. Files + commits written
 
-Workspace: `/home/davidb/zig-solana-sdk-spike/` (git, local only — no GitHub).
+Workspace: `zig-solana-sdk-spike/` (git, local only — no GitHub).
 
 - `solana-program-sdk-zig/` — cloned SDK snapshot (v0.18.0/HEAD, nested `.git` removed; downloaded `solana-zig/` compiler is gitignored).
 - `hello/` — minimal working program: `src/main.zig`, `build.zig`, `build.zig.zon`, and built artifact `zig-out/lib/hello_zig.so` (the compiler + caches are gitignored; the `.so` is small, kept for reference).

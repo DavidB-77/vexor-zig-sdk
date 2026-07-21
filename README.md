@@ -92,7 +92,7 @@ Vanilla Zig cannot target Solana. There are two moving pieces, both maintained b
 Vanilla Zig 0.15.2 was confirmed on this box to reject the target outright:
 
 ```
-$ /home/davidb/zig-0.15.2/zig build-lib -target sbf-solana ...
+$ zig build-lib -target sbf-solana ...
 error: unknown architecture: 'sbf'
 ```
 
@@ -149,7 +149,7 @@ network or even local-validator interaction.
 
 ```bash
 # 1. Clone the SDK + install the patched compiler (core-pinned to stay off hot cores)
-cd /home/davidb/zig-solana-sdk-spike
+cd zig-solana-sdk-spike
 git clone https://github.com/joncinque/solana-program-sdk-zig
 cd solana-program-sdk-zig
 nice -n 19 taskset -c 28-31 ./install-solana-zig.sh    # downloads solana-v1.53.0 -> ./solana-zig/ (Zig 0.16.0)
@@ -161,7 +161,7 @@ nice -n 19 taskset -c 28-31 ./install-solana-zig.sh    # downloads solana-v1.53.
 #    build.zig.zon   — path dependency on ../solana-program-sdk-zig
 
 # 3. Build
-cd /home/davidb/zig-solana-sdk-spike/hello
+cd zig-solana-sdk-spike/hello
 nice -n 19 taskset -c 28-31 ../solana-program-sdk-zig/solana-zig/zig build --summary all
 #  -> zig-out/lib/hello_zig.so
 ```
@@ -384,7 +384,7 @@ failure class cannot happen here).
 example IDLs:
 
 ```bash
-$ /home/davidb/zig-0.15.2/zig build idl
+$ zig build idl
 idlgen: wrote examples/counter/idl.json (1268 bytes), validated 2 instruction(s) against source
 idlgen: wrote examples/vault/idl.json   (1269 bytes), validated 2 instruction(s) against source
 ```
@@ -671,7 +671,7 @@ Two independent gates guard the repo — full details in [`TESTING.md`](./TESTIN
 mechanics in [`BUILDING.md`](./BUILDING.md):
 
 - **Host unit tests** — `zig build test` in [`vexor-sdk/`](./vexor-sdk) (vanilla Zig 0.15.2)
-  is the **canonical host-test entry point**: **182/182 passing** (also runnable from the repo
+  is the **canonical host-test entry point**: **200/200 passing** (also runnable from the repo
   root). Coverage: the exhaustive
   comptime-safety matrix (each of the six constraints × positive-pass + negative-exact-error,
   plus combinations, multi-account, and the zero-branch guarantee), Borsh round-trip of every
@@ -693,7 +693,7 @@ mechanics in [`BUILDING.md`](./BUILDING.md):
 
 | Layer | Command | Compiler | Gate |
 |---|---|---|---|
-| Host unit tests | `cd vexor-sdk && zig build test` | vanilla 0.15.2 | 182/182 tests |
+| Host unit tests | `cd vexor-sdk && zig build test` | vanilla 0.15.2 | 200/200 tests |
 | Conformance | `cd conformance && zig build conformance` | vanilla 0.15.2 + zbpf | r0 + mutation + exact CU |
 | Codama gate | `cd tools/codama-gate && npm run gate` | node/npm | 3/3 checks |
 
@@ -809,7 +809,7 @@ zig-solana-sdk-spike/
 │   ├── src/pda.zig              — PDA find/create + deriveAndVerify guard
 │   ├── src/cpi.zig              — typed invoke/invokeSigned + systemTransfer
 │   ├── src/fmt.zig              — sBPF-stack-safe integer logging
-│   └── build.zig(.zon)          — module + `zig build test` (182/182 host tests); selects the reify file by compiler version
+│   └── build.zig(.zon)          — module + `zig build test` (200/200 host tests); selects the reify file by compiler version
 ├── examples/counter/            — Phase B: real program (signer/owner/PDA/CPI); Phase C: program_idl manifest
 │   ├── idl.json                 — Phase C: emitted IDL (checked in)
 │   └── zig-out/lib/counter.so   — built sBPF object (EM_SBF), kept for reference/conformance
@@ -948,9 +948,11 @@ pre-production and testnet-grade exploratory work, not a shipping alternative to
 [`joncinque`](https://github.com/joncinque):
 
 - [`solana-program-sdk-zig`](https://github.com/joncinque/solana-program-sdk-zig) — the Zig
-  SDK vendored (unmodified) in [`solana-program-sdk-zig/`](./solana-program-sdk-zig) of this
-  repo. Licensed **Apache-2.0** (see [`solana-program-sdk-zig/LICENSE`](./solana-program-sdk-zig/LICENSE),
-  unmodified from upstream).
+  SDK vendored in [`solana-program-sdk-zig/`](./solana-program-sdk-zig) of this repo, with a
+  small number of post-vendor modifications made here (see the Phase E note above for what
+  changed and why: an off-chain `Rent.get()` fix and a file-scope test-collection fix).
+  Licensed **Apache-2.0** (see [`solana-program-sdk-zig/LICENSE`](./solana-program-sdk-zig/LICENSE),
+  unmodified from upstream — only the source, not the license file, changed).
 - [`solana-zig-bootstrap`](https://github.com/joncinque/solana-zig-bootstrap) — the patched
   Zig+LLVM compiler that actually emits sBPF. Not vendored in this repo (downloaded on
   demand by `install-solana-zig.sh` into a gitignored `solana-zig/` directory); see its own
@@ -967,8 +969,9 @@ licensed **Apache-2.0** (see the top-level [`LICENSE`](./LICENSE) and [`NOTICE`]
 matching the upstream SDK and the rest of the Vexor ecosystem. Phase B is the first
 original authorship in this repo (the comptime-safety layer, Borsh/PDA/CPI/fmt
 helpers, and the dual-oracle runners are new work; the vendored
-`solana-program-sdk-zig/` remains unmodified upstream and keeps its own,
-separate upstream `LICENSE` file — see `solana-program-sdk-zig/LICENSE` and the
+`solana-program-sdk-zig/` carries a small number of post-vendor modifications
+made in this repo — see the Phase E note above — and keeps its own, separate
+upstream `LICENSE` file unchanged — see `solana-program-sdk-zig/LICENSE` and the
 top-level `NOTICE` for that distinction).
 
 **Sibling Vexor-stack projects referenced above** — [`zbpf`](https://github.com/DavidB-77/zbpf)

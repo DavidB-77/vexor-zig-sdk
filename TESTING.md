@@ -23,7 +23,7 @@ All commands are core-pinned (`nice -n 19 ionice -c3 taskset -c 28-31`); see
 
 ```bash
 cd vexor-sdk
-nice -n 19 ionice -c3 taskset -c 28-31 /home/davidb/zig-0.15.2/zig build test --summary all
+nice -n 19 ionice -c3 taskset -c 28-31 zig build test --summary all
 # -> Build Summary: 3/3 steps succeeded; 182/182 tests passed
 ```
 
@@ -168,7 +168,7 @@ mismatch against that program's source (see §3 below).
 
 ```bash
 cd conformance
-nice -n 19 ionice -c3 taskset -c 28-31 /home/davidb/zig-0.15.2/zig build conformance
+nice -n 19 ionice -c3 taskset -c 28-31 zig build conformance
 ```
 
 Runs **every** example `.so` through `zbpf` (Vexor's standalone sBPF VM) and, for
@@ -214,7 +214,7 @@ Run from the repo root with **vanilla 0.15.2** (IDL generation is an off-chain
 activity; see `BUILDING.md` §5):
 
 ```bash
-nice -n 19 ionice -c3 taskset -c 28-31 /home/davidb/zig-0.15.2/zig build idl
+nice -n 19 ionice -c3 taskset -c 28-31 zig build idl
 # -> idlgen: wrote .../examples/counter/idl.json (... bytes), validated 2 instruction(s) against source
 # -> idlgen: wrote .../examples/vault/idl.json   (... bytes), validated 2 instruction(s) against source
 # -> idlgen: wrote .../examples/memo/idl.json    (... bytes), validated 1 instruction(s) against source
@@ -259,7 +259,7 @@ proven"). Scoped to `examples/memo`'s new types (`String`/`Vec<u8>`/`Vec<u32>`/
 `Option<pubkey>`) since those are what Phase D adds.
 
 ```bash
-/home/davidb/zig-0.15.2/zig build codama-fixture   # writes tools/codama-gate/fixture.bin
+zig build codama-fixture   # writes tools/codama-gate/fixture.bin
 cd tools/codama-gate && npm install && npm run gate
 ```
 
@@ -284,11 +284,11 @@ it into CI as its own job.
 
 ```bash
 # host tests (0.15.2)
-(cd vexor-sdk   && /home/davidb/zig-0.15.2/zig build test)
+(cd vexor-sdk   && zig build test)
 # IDL emit + validation (0.15.2, from repo root)
-/home/davidb/zig-0.15.2/zig build idl
+zig build idl
 # conformance   (0.15.2 + zbpf); rebuild+refresh fixtures first if a .so changed
-(cd conformance && /home/davidb/zig-0.15.2/zig build conformance)
+(cd conformance && zig build conformance)
 ```
 
 If you changed an example program, rebuild its `.so` with **solana-zig** and copy

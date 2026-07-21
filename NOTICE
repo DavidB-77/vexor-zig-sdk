@@ -8,8 +8,11 @@ This repo's own original code — the Phase-A `hello/` sample,
 `conformance/` runners) — is licensed Apache-2.0 under the top-level LICENSE
 in this repository.
 
-The vendored `solana-program-sdk-zig/` subtree is an unmodified snapshot of
+The vendored `solana-program-sdk-zig/` subtree is a snapshot of
 joncinque/solana-program-sdk-zig and keeps its own upstream LICENSE file
-(`solana-program-sdk-zig/LICENSE`, also Apache-2.0) unchanged. That subtree
-is not covered by this repository's top-level LICENSE/NOTICE — it carries
-its own upstream license terms verbatim.
+(`solana-program-sdk-zig/LICENSE`, also Apache-2.0) unchanged. Per Apache
+License 2.0 section 4(b), notice is given that this snapshot carries
+post-vendor modifications made in this repository (see README.md for the
+specifics of what changed and why). That subtree is not covered by this
+repository's top-level LICENSE/NOTICE — it carries its own upstream license
+terms, modified as noted here and in the README.

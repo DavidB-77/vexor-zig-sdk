@@ -15,7 +15,7 @@ common failure here, so it is called out explicitly for every command.
 | Compiler | Path | Version | Targets | Used for |
 |---|---|---|---|---|
 | **solana-zig** (patched fork) | `./solana-program-sdk-zig/solana-zig/zig` | 0.16.0 | `sbf-solana` (on-chain) **and** native | Building the on-chain `.so` programs (`hello/`, `examples/counter`, `examples/vault`, `examples/memo`) |
-| **vanilla Zig** | `/home/davidb/zig-0.15.2/zig` | 0.15.2 | native only | Host unit tests (`vexor-sdk`) and the `zbpf` conformance runners (`conformance/`) |
+| **vanilla Zig** | `zig` (on `PATH`) | 0.15.2 | native only | Host unit tests (`vexor-sdk`) and the `zbpf` conformance runners (`conformance/`) |
 
 The patched compiler is installed on demand (it is **not** vendored — the
 `solana-zig/` directory is gitignored):
@@ -108,7 +108,7 @@ this phase closes.
 
 ```bash
 cd vexor-sdk
-nice -n 19 ionice -c3 taskset -c 28-31 /home/davidb/zig-0.15.2/zig build test --summary all
+nice -n 19 ionice -c3 taskset -c 28-31 zig build test --summary all
 ```
 
 ## 4. `conformance/` — dual-oracle runs through zbpf (vanilla 0.15.2)
@@ -117,7 +117,7 @@ Depends on `zbpf` at `../../zbpf` (path dependency in `conformance/build.zig.zon
 
 ```bash
 cd conformance
-ZIG=/home/davidb/zig-0.15.2/zig
+ZIG=zig
 nice -n 19 ionice -c3 taskset -c 28-31 $ZIG build conformance   # runs EVERY example .so
 # or individually:
 nice -n 19 ionice -c3 taskset -c 28-31 $ZIG build run-counter   # (alias: `run`)
@@ -137,8 +137,8 @@ same one as the unit tests, which is also the one with `@Type`-based struct
 reification.
 
 ```bash
-cd /home/davidb/zig-solana-sdk-spike
-nice -n 19 ionice -c3 taskset -c 28-31 /home/davidb/zig-0.15.2/zig build idl
+cd zig-solana-sdk-spike
+nice -n 19 ionice -c3 taskset -c 28-31 zig build idl
 # -> examples/counter/idl.json, examples/vault/idl.json, examples/memo/idl.json (regenerated + validated)
 ```
 
@@ -177,7 +177,7 @@ run it explicitly:
 
 ```bash
 # 1. Emit a real Borsh-encoded fixture with THIS SDK (vanilla 0.15.2, host):
-nice -n 19 ionice -c3 taskset -c 28-31 /home/davidb/zig-0.15.2/zig build codama-fixture
+nice -n 19 ionice -c3 taskset -c 28-31 zig build codama-fixture
 # -> tools/codama-gate/fixture.bin
 
 # 2. Install the gate's npm deps (once) and run it:
@@ -225,12 +225,12 @@ two commands above.
 cp examples/counter/zig-out/lib/counter.so conformance/counter.so
 cp examples/vault/zig-out/lib/vault.so     conformance/vault.so
 # 3. host tests (0.15.2) — 110/110 as of Phase D
-(cd vexor-sdk && /home/davidb/zig-0.15.2/zig build test)
+(cd vexor-sdk && zig build test)
 # 4. conformance (0.15.2)
-(cd conformance && /home/davidb/zig-0.15.2/zig build conformance)
+(cd conformance && zig build conformance)
 # 5. IDL emit + validation (0.15.2, from repo root)
-/home/davidb/zig-0.15.2/zig build idl
+zig build idl
 # 6. Codama gate (Phase D, optional but recommended — needs node/npm)
-/home/davidb/zig-0.15.2/zig build codama-fixture
+zig build codama-fixture
 (cd tools/codama-gate && npm install && npm run gate)
 ```

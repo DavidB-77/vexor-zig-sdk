@@ -5,3 +5,12 @@ solana-helloworld-zig/solana-zig/
 **/zig-out/
 *.tar.bz2
 **/zig-pkg/
+
+# root-level scratch/KAT dirs (not part of the published tree)
+/counter/
+/cpi_invoke/
+/m2_cb_kat/
+/m2_realloc_kat/
+
+# committed .so build artifacts are now untracked (git rm --cached); ignore going forward
+*.so

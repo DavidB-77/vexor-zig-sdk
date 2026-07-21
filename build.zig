@@ -12,7 +12,7 @@
 //! `tools/idlgen.zig`.
 //!
 //!   nice -n 19 ionice -c3 taskset -c 28-31 \
-//!     /home/davidb/zig-0.15.2/zig build idl
+//!     zig build idl
 
 const std = @import("std");
 
