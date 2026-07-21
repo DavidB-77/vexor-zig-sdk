@@ -11,11 +11,11 @@
 //! would fork this repo's copy from upstream's history. `vexor-sdk` is the
 //! correct, durable home for SDK-level additions.
 //!
-//! Binds exactly the three syscalls `zprofile` (the second showcase program
-//! built against this SDK) needed and had to hand-roll locally in its own
+//! Binds exactly the three syscalls a downstream showcase program built
+//! against this SDK needed and had to hand-roll locally in its own
 //! `syscalls.zig` before this module existed:
 //!   * `sol_remaining_compute_units` — read the CU meter from inside the
-//!     runtime (zprofile's whole measurement methodology depends on this).
+//!     runtime (that program's whole measurement methodology depends on this).
 //!   * `sol_sha256` / `sol_keccak256` — the two other `blake3.zig`-shaped
 //!     hash syscalls (same `(vals, val_len, hash_result)` calling
 //!     convention as `sol_blake3`).

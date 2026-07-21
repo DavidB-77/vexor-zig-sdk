@@ -1588,13 +1588,11 @@ test "accounts: seeds .arg — an arg-only seed at field index 0 needs no earlie
     _ = try Schema.parse(&ctxWith(&.{mkAccount(&d)}), .{ .epoch = @as(u64, 1) });
 }
 
-// Anchors the ACTUAL derivation `zprofile`'s `initialize_journal` uses
-// post-migration (Phase F acceptance proof — see PHASE-F-PROGRESS.log and
-// `/home/davidb/zprofile/src/main.zig`): `["journal", epoch_le_bytes]`
-// under the real `ZprofiLe...` program id, now expressed as an ENFORCED
-// `seeds` constraint instead of a hand-rolled `pda.deriveAndVerify` call.
-test "accounts: seeds .arg — zprofile journal-PDA scheme is reproducible through the DSL" {
-    const program_id = comptime PublicKey.comptimeFromBase58("ZprofiLe11111111111111111111111111111111111");
+// Anchors a real-world downstream consumer's journal-PDA derivation scheme
+// (`["journal", epoch_le_bytes]`), now expressed as an ENFORCED `seeds`
+// constraint instead of a hand-rolled `pda.deriveAndVerify` call.
+test "accounts: seeds .arg — a downstream consumer's journal-PDA scheme is reproducible through the DSL" {
+    const program_id = comptime PublicKey.comptimeFromBase58("Journa1111111111111111111111111111111111111");
     const epoch: u64 = 12345;
     var epoch_bytes: [8]u8 = undefined;
     std.mem.writeInt(u64, &epoch_bytes, epoch, .little);
