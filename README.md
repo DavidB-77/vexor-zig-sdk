@@ -4,17 +4,17 @@
 programs (compiled to sBPF).**
 
 **Status: exploratory / testnet-grade / NOT production.** This repo is a spike, not a
-shipping SDK. Phase A answered one narrow question — *"can we compile a Zig program to a
+shipping SDK. Phase A answered one narrow question, *"can we compile a Zig program to a
 Solana-loadable sBPF `.so` today, and is the community toolchain healthy enough to build
-on?"* — and the answer is **yes**. **Phase B built the first original SDK code on top of
-that floor: [`vexor-sdk/`](./vexor-sdk) — the ergonomic + comptime-safety layer**
+on?"*, and the answer is **yes**. **Phase B built the first original SDK code on top of
+that floor: [`vexor-sdk/`](./vexor-sdk), the ergonomic + comptime-safety layer**
 (declarative comptime account validation, a typed entrypoint, Borsh, PDA/CPI helpers,
 sBPF-safe formatting). **Phase C added comptime Anchor-0.30 IDL generation. Phase D added
 variable-length Borsh (`Vec`/`Option`/`String`) and closed the "Codama can consume this"
 gate. Phase E (this update) shipped the Anchor-parity constraint DSL
 (`has_one`/`seeds`+`bump`/`init`/`close`/`realloc`/`zero`/`rent_exempt`/`constraint`),
 first-class SPL Token + Token-2022 bindings, zero-copy account views, a comptime-parameterized
-`ContextN(N)` that lifts the fixed 64-account cap, and Rust-style data-enum Borsh/IDL** — see
+`ContextN(N)` that lifts the fixed 64-account cap, and Rust-style data-enum Borsh/IDL**, see
 [Phase D](#phase-d-variable-length-borsh--the-codama-gate) below. Four example
 programs (`counter`, `vault`, `memo`, `escrow`) and a live dual-oracle conformance run.
 See [Phase B: the vexor-sdk layer](#phase-b-the-vexor-sdk-layer) below.
@@ -22,7 +22,7 @@ Build and test instructions live in [`BUILDING.md`](./BUILDING.md) and [`TESTING
 Security audit and reproducible/verifiable builds remain roadmap, not code, and are called
 out honestly below.
 
-If you only read one file, read [`PHASE-A-FINDINGS.md`](./PHASE-A-FINDINGS.md) — it is the
+If you only read one file, read [`PHASE-A-FINDINGS.md`](./PHASE-A-FINDINGS.md): it is the
 authoritative spike writeup this README summarizes and links out from.
 
 ---
@@ -44,11 +44,11 @@ authoritative spike writeup this README summarizes and links out from.
 
 ## 1. What this is
 
-Solana on-chain programs run in **sBPF** (Solana's fork of eBPF — a distinct machine type,
+Solana on-chain programs run in **sBPF** (Solana's fork of eBPF, a distinct machine type,
 `e_machine = 263 / EM_SBF`, not to be confused with generic `EM_BPF = 247`). Today,
 programs are written almost exclusively in Rust (`solana-program`, Anchor) or C. Zig is
-attractive as a systems language for this niche — no hidden allocations, first-class
-comptime metaprogramming, small/no runtime — but as of this spike there is no
+attractive as a systems language for this niche (no hidden allocations, first-class
+comptime metaprogramming, small/no runtime), but as of this spike there is no
 production-grade, first-party way to write a Solana program in Zig.
 
 This repo is **Phase A** of a multi-phase exploration: prove the toolchain works, assess
@@ -72,7 +72,7 @@ live validator's cores, per the box's operating discipline).
 
 ## 2. Phase-A result: Zig → sBPF is proven
 
-**Verdict: YES — a hello-world Zig program compiles to a valid, well-formed Solana sBPF
+**Verdict: YES. A hello-world Zig program compiles to a valid, well-formed Solana sBPF
 shared object using the community `solana-zig` toolchain.**
 
 ### The toolchain, in one paragraph
@@ -80,11 +80,11 @@ shared object using the community `solana-zig` toolchain.**
 Vanilla Zig cannot target Solana. There are two moving pieces, both maintained by
 `joncinque`:
 
-1. **[`solana-zig-bootstrap`](https://github.com/joncinque/solana-zig-bootstrap)** — a
+1. **[`solana-zig-bootstrap`](https://github.com/joncinque/solana-zig-bootstrap)**: a
    patched **Zig + LLVM** compiler that adds a Solana-specific `sbf` CPU architecture and
    `solana` OS tag (target triple `sbf-solana`), i.e. the actual thing that emits sBPF
-   machine code. This is the hard part — nobody should rebuild it (see [§7](#7-honest-positioning)).
-2. **[`solana-program-sdk-zig`](https://github.com/joncinque/solana-program-sdk-zig)** —
+   machine code. This is the hard part; nobody should rebuild it (see [§7](#7-honest-positioning)).
+2. **[`solana-program-sdk-zig`](https://github.com/joncinque/solana-program-sdk-zig)**:
    the Zig source SDK (entrypoint, account model, allocator, CPI, PDA, logging, sysvars)
    that a program actually imports, vendored into this repo at
    [`solana-program-sdk-zig/`](./solana-program-sdk-zig).
@@ -97,7 +97,7 @@ error: unknown architecture: 'sbf'
 ```
 
 The patched compiler (downloaded via `install-solana-zig.sh`, release `solana-v1.53.0`,
-itself Zig 0.16.0) is mandatory — there is no cheap vanilla-Zig path to a loadable Solana
+itself Zig 0.16.0) is mandatory; there is no cheap vanilla-Zig path to a loadable Solana
 object today.
 
 ### What got built: `hello/`
@@ -117,7 +117,7 @@ export fn entrypoint(_: [*]u8) callconv(.c) u64 {
 built via a `build.zig` that resolves the SDK's `sbf_target` query, declares a dynamic
 library artifact, and calls the SDK's `buildProgram()` helper to apply Solana's linker
 script and PIE/strip/stack-size settings. The build produces
-[`hello/zig-out/lib/hello_zig.so`](./hello/zig-out/lib/hello_zig.so) — **1376 bytes**.
+[`hello/zig-out/lib/hello_zig.so`](./hello/zig-out/lib/hello_zig.so), **1376 bytes**.
 
 ### ELF validation (re-verified against the artifact in this repo)
 
@@ -126,7 +126,7 @@ $ nice -n 19 taskset -c 28-31 readelf -h hello/zig-out/lib/hello_zig.so | grep M
   Machine:                           <unknown>: 0x107
 ```
 
-`0x107 = 263 = EM_SBF` — `readelf` doesn't know Solana's private machine constant by name,
+`0x107 = 263 = EM_SBF`. `readelf` doesn't know Solana's private machine constant by name,
 but the numeric value is exactly right; this is what distinguishes a Solana sBPF object from
 a generic `EM_BPF` (247) one.
 
@@ -141,7 +141,7 @@ a generic `EM_BPF` (247) one.
 | Sections | `.text` `.rodata` `.dynamic` `.dynsym` `.dynstr` `.rel.dyn` `.comment` `.shstrtab` | matches the SDK's custom `bpf.ld` linker script layout |
 | `e_flags` | `0x0` | sBPF v0/generic (default `-mcpu=baseline`; `v1`/`v2`/`v3` are selectable and were not exercised here) |
 
-This is a well-formed, Solana-loadable program object. **It was not deployed anywhere** —
+This is a well-formed, Solana-loadable program object. **It was not deployed anywhere.**
 Phase A stopped at "the compiler produces a correct object," deliberately short of any
 network or even local-validator interaction.
 
@@ -176,13 +176,13 @@ zig build-lib -fentry=entrypoint --stack 4096 -fstrip -fPIC -OReleaseFast \
 
 ### The one real gotcha found
 
-`solana.print("...", .{})` — the SDK's formatted-print helper — **fails to build**. Zig's
+`solana.print("...", .{})`, the SDK's formatted-print helper, **fails to build**. Zig's
 `std.fmt` generic formatter pulls in `compiler_rt`'s big-integer division routines
 (`__udivei4` / `__umodei4`, roughly a 16 KB stack frame) which blows through sBPF's
 **4096-byte** stack limit, producing a hard compile error. Workaround used in `hello/`:
-`solana.log.log("literal string")` — the plain, non-formatted logging path — works fine.
+`solana.log.log("literal string")`, the plain, non-formatted logging path, works fine.
 Formatted on-chain logging needs deliberate handling (bounded integer formatting, or
-avoiding the generic `std.fmt` path entirely) — flagged as an SDK ergonomics/robustness gap
+avoiding the generic `std.fmt` path entirely), flagged as an SDK ergonomics/robustness gap
 in [§6](#6-roadmap-to-a-production-sdk).
 
 ### Toolchain health assessment
@@ -192,13 +192,13 @@ in [§6](#6-roadmap-to-a-production-sdk).
 - The maintainer rebases onto new upstream Zig releases within weeks of each Zig release
   (`v0.16.3`→Zig 0.14.0, `v0.17.x`→Zig 0.15.0, `v0.18.0`→Zig 0.16.0).
 - Compiler release used here, `solana-v1.53.0`, matches this box's `cargo-build-sbf`
-  platform-tools version (**v1.53**) and ships Zig 0.16.0 — one minor version ahead of the
+  platform-tools version (**v1.53**) and ships Zig 0.16.0, one minor version ahead of the
   box's vanilla Zig 0.15.2, which does not block anything since the patched compiler is
   self-contained.
 - Sibling packages exist under the same maintainer namespace: base58, bincode, borsh, SPL,
-  mpl-token-metadata — plus a fuller example repo, `solana-helloworld-zig`.
+  mpl-token-metadata, plus a fuller example repo, `solana-helloworld-zig`.
 - Solana CLI tooling was present on the build box (`solana 4.0.0-beta.7 (Agave)`,
-  `solana-test-validator`, `agave-ledger-tool`, `cargo-build-sbf 4.0.0`) but **not used** —
+  `solana-test-validator`, `agave-ledger-tool`, `cargo-build-sbf 4.0.0`) but **not used**,
   reserved for a future Phase-A.2 local-deploy/conformance pass.
 
 Full detail, including the sBPF-version-selection mechanism (`-mcpu generic/v1/v2/v3`) and
@@ -208,12 +208,12 @@ syscall-resolution model, is in [`PHASE-A-FINDINGS.md`](./PHASE-A-FINDINGS.md) �
 
 ## Phase B: the vexor-sdk layer
 
-Phase A proved the compiler. **Phase B builds the developer-facing layer** — the part that
-is actually a *product* rather than a feasibility check — as a new module,
+Phase A proved the compiler. **Phase B builds the developer-facing layer**, the part that
+is actually a *product* rather than a feasibility check, as a new module,
 [`vexor-sdk/`](./vexor-sdk), that **wraps and extends** the vendored community
 `solana-program-sdk-zig` (it does not rewrite the toolchain). This is the Zig answer to
 Anchor, with the key structural difference that everything Anchor does with proc-macros,
-`vexor-sdk` does with **`comptime`** — inspectable, debuggable Zig, no macro expansion.
+`vexor-sdk` does with **`comptime`**: inspectable, debuggable Zig, no macro expansion.
 
 ### What Phase B built (`vexor-sdk/src/`, ~660 LoC + tests)
 
@@ -228,12 +228,12 @@ Anchor, with the key structural difference that everything Anchor does with proc
 
 ### The comptime-safety mechanism (and the exploit it catches)
 
-You declare a schema — an ordered list of named accounts, each carrying a `Constraint`
+You declare a schema, an ordered list of named accounts, each carrying a `Constraint`
 (`is_signer`, `is_writable`, `owner == <program>`, `address == <pubkey>`, `executable`, a
 data `discriminator`). `Accounts(schema)` reifies a typed struct with one `Account` field
 per entry and a `parse(ctx)` method **whose validation body is generated at compile time by
 an `inline for` over the schema**. Because the schema is comptime, an account with no
-constraints emits *no* branches and a signer account emits *exactly one* — the same
+constraints emits *no* branches and a signer account emits *exactly one*, the same
 zero-overhead cost model as Anchor's generated code, but there is no reflection, allocation,
 or dynamic dispatch at runtime. Each constraint maps to a distinct exploit class:
 
@@ -247,25 +247,25 @@ or dynamic dispatch at runtime. Each constraint maps to a distinct exploit class
 | `discriminator` | wrong-type / uninitialized account | `AccountDiscriminatorMismatch` |
 
 > **Compiler note.** The struct reification needs `@Type` on vanilla Zig 0.15.2 (the
-> host-test compiler) but `@Struct` on the 0.16 `solana-zig` fork (the on-chain compiler) —
+> host-test compiler) but `@Struct` on the 0.16 `solana-zig` fork (the on-chain compiler);
 > the two builtins are mutually exclusive and can't share a file. `vexor-sdk/build.zig`
 > selects `src/reify_type.zig` or `src/reify_struct.zig` by the building compiler's version
 > and wires it in under one import name, so `accounts.zig` stays version-agnostic. Details
 > in [`BUILDING.md`](./BUILDING.md).
 
 The **deliberate safety violation is caught by a green unit test**
-(`accounts.zig` → *"accounts: is_signer NEGATIVE — missing signer is rejected"*): a schema
+(`accounts.zig` → *"accounts: is_signer NEGATIVE, missing signer is rejected"*): a schema
 requires a signer, an account is passed **without** its signature, and `parse` returns
 `error.MissingRequiredSignature` at validation time instead of silently executing. This is
-one row of an **exhaustive comptime-safety matrix** — every constraint above has both a
+one row of an **exhaustive comptime-safety matrix**: every constraint above has both a
 positive (valid account passes) and a negative (violation → the *exact* mapped error) test,
 plus constraint combinations, multi-account schemas, and the zero-branch guarantee for
 unconstrained accounts. `vexor-sdk`'s host test suite was **58/58 passing** at the end of
 Phase B, **79/79** after Phase C added the IDL/errors layers, **110/110**
 after Phase D added variable-length Borsh (`Vec`/`Option`/`String`) and its IDL
-type nodes, and **182/182** after Phase E added the constraint DSL, SPL/Token-2022
+type nodes, **182/182** after Phase E added the constraint DSL, SPL/Token-2022
 bindings, zero-copy views, `ContextN(N)`, data-enums, and the vendored-SDK tests now
-collected; the full breakdown and the matrix table are in
+collected, and **200/200** after Phase F; the full breakdown and the matrix table are in
 [`TESTING.md`](./TESTING.md).
 
 ### The example programs: `examples/counter/` and `examples/vault/`
@@ -279,9 +279,9 @@ constraint sets** so together they cover the full surface:
   runtime substitution guard (the counter must be the PDA `["counter", authority]`), a
   `cpi.systemTransfer` on the `fund` path, and `fmt.logKv` to log the new count without the
   bigint stack trap.
-- [`examples/vault/`](./examples/vault): adds the **`discriminator` account constraint** — the
+- [`examples/vault/`](./examples/vault): adds the **`discriminator` account constraint**: the
   vault account must carry the 8-byte `"VAULTV01"` account-type tag (the Anchor-style
-  wrong-type / uninitialized guard) on top of signer/writable/owner — plus a typed
+  wrong-type / uninitialized guard) on top of signer/writable/owner, plus a typed
   System-Program transfer CPI on the `withdraw` path. Vault account layout is
   `[8-byte "VAULTV01"][u64 balance]`; `deposit` verifies the vault is the PDA
   `["vault", authority]` and advances the balance.
@@ -290,10 +290,10 @@ Both compile to valid sBPF objects (`readelf -h … | grep Machine` → `0x107 =
 with the expected undefined syscall shims present (`entrypoint` FUNC, `sol_log_`,
 `sol_try_find_program_address`, `sol_invoke_signed_c`).
 
-### Dual-oracle conformance — made real, for both programs
+### Dual-oracle conformance, made real, for both programs
 
-[`conformance/`](./conformance) runs each exact `.so` through **`zbpf` — Vexor's own sBPF
-VM** (§3) — and asserts the result. This is the differentiator no Rust/Anchor stack offers,
+[`conformance/`](./conformance) runs each exact `.so` through **`zbpf`, Vexor's own sBPF
+VM** (§3), and asserts the result. This is the differentiator no Rust/Anchor stack offers,
 because there is only one VM in that world; here the SDK's output is checked against the
 same engine the validator votes with. `zig build conformance` runs both:
 
@@ -322,35 +322,35 @@ r0 = 0 in both, the PDA account is mutated as expected, the `fmt.logKv` lines pr
 stack-safe formatter runs on-chain via `sol_log_`, and the VM reports an **exact** CU charge
 (the number the live validator would bill). A CI gate fails on any drift in r0, mutation, or
 CU. (`zbpf` targets vanilla Zig 0.15.2 while the SDK toolchain is the 0.16 fork, so the two
-are not co-compiled — the program-id + PDA constants in each runner are derived offline with
+are not co-compiled; the program-id + PDA constants in each runner are derived offline with
 the SDK, exactly as an off-chain client would, and are pinned honest by the reproducibility
 KATs in `pda.zig`; see [`TESTING.md`](./TESTING.md).)
 
-### What Phase B did *not* do (deferred to Phase C–E)
+### What Phase B did *not* do (deferred to Phase C-E)
 
 Unchanged from the roadmap in [§6](#6-roadmap-to-a-production-sdk); Phase B closes gap **#1**
 (the comptime-safety + serialization layer) and lights up gap **#4** (dual-oracle
 conformance, now a real passing run rather than "two artifacts that agree"). Still open:
 
-- **Phase C — IDL generation + client parity** (gap #3): **now built — see
+- **Phase C: IDL generation + client parity** (gap #3): **now built, see
   [Phase C](#phase-c-comptime-idl-generation) below.**
-- **Phase C — syscall/sysvar completeness + sBPF-version tracking** (gap #2).
-- **Phase D — a deployed flagship program** (the counter is an example, not a product) and
+- **Phase C: syscall/sysvar completeness + sBPF-version tracking** (gap #2).
+- **Phase D: a deployed flagship program** (the counter is an example, not a product) and
   the CU-vs-Anchor benchmark that turns "1776 CU" into a published "cheaper than Anchor"
   claim.
-- **Phase E — first-class SPL/Token-2022 bindings + the Anchor-parity constraint DSL +
+- **Phase E: first-class SPL/Token-2022 bindings + the Anchor-parity constraint DSL +
   zero-copy views + `ContextN(N)` + data-enums: now built** (gap #5, the code half). What
-  remains under gap #5 is the **security audit and reproducible/verifiable builds** — still
+  remains under gap #5 is the **security audit and reproducible/verifiable builds**, still
   open. `vexor-sdk` is testnet-grade exploratory code; **do not deploy it to mainnet**.
 - Borsh `Vec`/`Option`/`String` (heap-backed, length-prefixed types) were queued here as
-  Phase-C ergonomics work; **now built in Phase D — see [Phase D](#phase-d-variable-length-borsh--the-codama-gate) below.**
+  Phase-C ergonomics work; **now built in Phase D, see [Phase D](#phase-d-variable-length-borsh--the-codama-gate) below.**
   A fuller CPI meta-builder remains open.
 
 ---
 
 ## Phase C: comptime IDL generation
 
-Phase B made a `vexor-sdk` program *safe*. **Phase C makes it *callable*** — it
+Phase B made a `vexor-sdk` program *safe*. **Phase C makes it *callable***. It
 closes roadmap gap **#3**, the single biggest adoption blocker for any
 alternative-language Solana SDK. A JS/TS (`@solana/web3.js` / Solana Kit), Rust,
 or wallet/explorer client cannot encode instructions for a program it did not
@@ -358,7 +358,7 @@ compile unless the program ships a machine-readable interface. Anchor emits a
 JSON *IDL* from its Rust types; [Codama](https://github.com/codama-idl/codama)
 fans that IDL out into typed clients in many languages. **Most alternative SDKs
 die at exactly this gap.** Phase C emits the **Anchor 0.30+ IDL shape**
-(`metadata.spec = "0.1.0"`) — the modern interop lingua franca — and
+(`metadata.spec = "0.1.0"`), the modern interop lingua franca, and
 deliberately does NOT emit the legacy pre-0.30 shape (a dead end). Phase C was
 built against an internal framework-compatibility study and implements its
 MUST-FIX list, including **two real wire-contract bugs found by the study
@@ -367,15 +367,15 @@ and fixed here** (below).
 ### The program is its own IDL (single source of truth)
 
 Everything Anchor derives from proc-macros, `vexor-sdk` derives from **`comptime`**.
-A program declares one manifest — `pub const program_idl: vexor.idl.Idl` — that
+A program declares one manifest, `pub const program_idl: vexor.idl.Idl`, that
 references the **same** dispatch inputs it already uses: the discriminator bytes
 its dispatch checks, the `Args` Borsh structs, the `Accounts(schema)` validators
 (whose retained `account_schema` supplies account names, `writable`/`signer`
 flags, AND the declared PDA seeds), and the `program_errors` table its entrypoint
 returns. [`vexor-sdk/src/idl.zig`](./vexor-sdk/src/idl.zig) **walks that manifest
 entirely at comptime** and prints the JSON. Because every field comes from the
-real dispatch inputs — and PDA seeds live *in the schema constraint*
-(`pda_seeds`), never in a second hand-written description — the IDL cannot
+real dispatch inputs, and PDA seeds live *in the schema constraint*
+(`pda_seeds`), never in a second hand-written description, the IDL cannot
 silently drift from behavior, and a validation pass proves it (below). This is
 the structural win over Anchor's lossy macro re-parse (the anchor #3947 seed-loss
 failure class cannot happen here).
@@ -389,7 +389,7 @@ idlgen: wrote examples/counter/idl.json (1268 bytes), validated 2 instruction(s)
 idlgen: wrote examples/vault/idl.json   (1269 bytes), validated 2 instruction(s) against source
 ```
 
-The emitted [`examples/counter/idl.json`](./examples/counter/idl.json) — the
+The emitted [`examples/counter/idl.json`](./examples/counter/idl.json), the
 Anchor-0.30 shape: top-level `address` + `metadata{name,version,spec,description}`,
 `accounts[]` as `{name, discriminator}` with layouts in `types[]`, `pubkey`
 lowercase, and explicit `discriminator` byte arrays throughout:
@@ -421,7 +421,7 @@ lowercase, and explicit `discriminator` byte arrays throughout:
 
 ### The discriminator policy (two modes, one iron rule)
 
-In 0.30+ IDLs the discriminator is **data, not implied** — a byte array on every
+In 0.30+ IDLs the discriminator is **data, not implied**: a byte array on every
 instruction and account, legal at any non-zero length (Anchor v1.x itself now
 supports custom variable-length discriminators). The iron rule: **the IDL
 publishes the ACTUAL bytes the on-chain code checks.**
@@ -434,18 +434,18 @@ publishes the ACTUAL bytes the on-chain code checks.**
 The sighash helpers are comptime and KAT-tested against verified Anchor vectors
 (`"global:initialize"` → `[175,175,109,31,13,152,155,237]`). Whichever mode, the
 manifest declares the bytes **from the same constant the runtime checks**
-(`&.{@intFromEnum(Tag.increment)}`) — one policy, three consumers (dispatch
+(`&.{@intFromEnum(Tag.increment)}`): one policy, three consumers (dispatch
 check, account writer, IDL). Custom-tag caveat: legacy tooling that *guesses*
 the sighash convention cannot decode a custom-tag program; clients must be
-generated from this IDL. (Also note `increment`'s tag is the single byte `0` —
+generated from this IDL. (Also note `increment`'s tag is the single byte `0`,
 honest, but all-zero; new programs should prefer sighash mode or a non-zero tag.)
 
-### Two real bugs found by the framework study — fixed in this phase
+### Two real bugs found by the framework study, fixed in this phase
 
 1. **Borsh enum width.** The Borsh spec (and borsh-rs, hence Anchor) serializes
    an enum as a **1-byte ordinal ALWAYS**; `borsh.zig` previously encoded the
-   Zig tag-type width (`enum(u32)` → 4 bytes — not Borsh). Fixed: `enum(u8)`
-   encodes as exactly 1 byte, and any wider tag is a **`@compileError`** — loud,
+   Zig tag-type width (`enum(u32)` → 4 bytes, not Borsh). Fixed: `enum(u8)`
+   encodes as exactly 1 byte, and any wider tag is a **`@compileError`**, loud,
    never a silent mis-encode. (The examples always used `enum(u8)`, so nothing
    on-chain changed.) Regression-tested.
 2. **Return-code encoding.** The entrypoint returned a flat `1` on any error,
@@ -455,7 +455,7 @@ honest, but all-zero; new programs should prefer sighash mode or a non-zero tag.
    **builtin `(code) << 32`** (`MissingRequiredSignature` → `8<<32`,
    `NotEnoughAccountKeys` → `11<<32`, `InvalidAccountOwner` → `23<<32`, ...);
    program errors → **6000-offset `Custom(n)`** in the low 32 bits (`Custom(0)`
-   → `1<<32`), declared once as `pub const program_errors` on the Program type —
+   → `1<<32`), declared once as `pub const program_errors` on the Program type,
    the SAME table the IDL's `errors[]` publishes. Proven end-to-end through the
    real VM: the conformance suite now runs a **negative case** (unsigned
    authority) and asserts `r0 == 8<<32` through zbpf.
@@ -463,13 +463,13 @@ honest, but all-zero; new programs should prefer sighash mode or a non-zero tag.
 ### Type mapping, and the one subtlety
 
 Zig types map to IDL type tokens at comptime: `u8..u128`/`i8..i128`, `bool`,
-`PublicKey → "pubkey"` (lowercase — 0.30 renamed it), `enum(u8) → "u8"`, nested
+`PublicKey → "pubkey"` (lowercase, 0.30 renamed it), `enum(u8) → "u8"`, nested
 `struct → {"defined":{"name":"Foo"}}`, and fixed arrays `[N]T → {"array":[<T>,N]}`.
-**`[N]u8` maps to an `array`, not the IDL `"bytes"` type** — on purpose:
+**`[N]u8` maps to an `array`, not the IDL `"bytes"` type**, on purpose:
 `"bytes"` is a Borsh `Vec<u8>` (4-byte length prefix + data), while a Zig `[N]u8`
 is a *fixed*, unprefixed N-byte array, so emitting `"bytes"` would tell a client
 to length-prefix and corrupt the layout. Any type the SDK's Borsh layer cannot
-encode raises a `@compileError` naming the type — unsupported types are **loud,
+encode raises a `@compileError` naming the type: unsupported types are **loud,
 never silently skipped**. Field order = Borsh order = Zig declaration order.
 
 ### Proving interop (the whole point)
@@ -483,7 +483,7 @@ Three independent checks tie the IDL to real behavior:
    `account_schema`, PDA seeds == the schema's `pda_seeds`, arg names/types ==
    the Borsh struct (full primitive coverage + the `[N]u8`→array rule),
    `accounts[]`/`types[]` split, 6000-offset errors, and the sighash KATs.
-2. **`zig build idl` is itself a gate** — [`tools/idlgen.zig`](./tools/idlgen.zig)
+2. **`zig build idl` is itself a gate**: [`tools/idlgen.zig`](./tools/idlgen.zig)
    re-parses the JSON it writes for each **real** example and fails the build on
    any mismatch against that program's dispatch inputs (including the Codama
    structural rule that every `accounts[]` entry has a `types[]` node). A program
@@ -492,19 +492,19 @@ Three independent checks tie the IDL to real behavior:
    JSON only, installs nothing) parses both IDLs from the *client's* side and
    asserts the 0.30 fields a TS client needs to encode an instruction.
 
-### What Phase C does not (yet) do — Phase C.2 / D queue
+### What Phase C does not (yet) do: Phase C.2 / D queue
 
 Called out so the emitted IDL's scope is not overstated:
 
 - **Codama consumption is NOT yet gated.** ~~The IDL is Anchor-0.30-*shaped*,
-  but no Codama toolchain runs in this repo~~ — **now built, see
+  but no Codama toolchain runs in this repo~~, **now built, see
   [Phase D](#phase-d-variable-length-borsh--the-codama-gate) below**
   (`tools/codama-gate`).
 - ~~**Variable-length Borsh** (`Vec`/`Option`/`String`/data-enums with exact
-  prefix widths) — the biggest remaining wire gap; today these
+  prefix widths), the biggest remaining wire gap; today these
   `@compileError`.~~ **`Vec`/`Option`/`String` now built in Phase D** (data-enum
   variants, i.e. Rust-style `enum Foo { A(u32), B { x: u8 } }`, remain a
-  separate, deferred gap — see Phase D's own "not done" list below).
+  separate, deferred gap, see Phase D's own "not done" list below).
 - **Events** (`events[]` is emitted empty; the self-CPI / `set_return_data`
   event path is queued).
 - **Enum args as `defined` IDL types** with variants (today `enum(u8)` maps to
@@ -512,7 +512,7 @@ Called out so the emitted IDL's scope is not overstated:
 - **Schema-enforced PDA seeds**: `pda_seeds` is declarative metadata in Phase C
   (the runtime guard is still the handler's `deriveAndVerify`); a future phase
   turns it into an enforced `seeds`+`bump` constraint that subsumes the manual
-  call (part of the Anchor-parity constraint DSL — **now built in Phase E**; see the
+  call (part of the Anchor-parity constraint DSL, **now built in Phase E**; see the
   Phase D queue section, all delivered).
 - A generated TS/Rust client checked into the repo (the Codama gate renders one
   into a gitignored scratch dir as part of its proof, but nothing is committed).
@@ -525,14 +525,14 @@ Phase C's IDL emitter could describe a program but not one with any of the
 instruction shapes real programs actually use: almost every non-trivial Anchor
 program has a `String` (name/memo/URI), a `Vec<T>` (a list of amounts,
 pubkeys, or nested records), or an `Option<T>` (an optional referrer/authority)
-somewhere in its args or account state — and `borsh.zig` `@compileError`'d on
+somewhere in its args or account state, and `borsh.zig` `@compileError`'d on
 all three. Phase D closes that gap and, with it, proves the previously
 "designed-for, not proven" Codama consumption claim.
 
 ### The wire format, and the Zig-type mapping
 
 Verified against the Borsh reference specification
-(`github.com/near/borsh`, `README.md` — the same rules borsh-rs, and hence
+(`github.com/near/borsh`, `README.md`, the same rules borsh-rs, and hence
 Anchor, implement):
 
 | Borsh construct | Wire format | Zig type this SDK uses |
@@ -544,7 +544,7 @@ Anchor, implement):
 
 `serializedSize`/`serializeInto`/`serializeAlloc`/`deserializeAlloc` are the
 new entry points (`vexor-sdk/src/borsh.zig`); `sizeOf`/`serialize`/
-`deserialize` (Phase B/C) are **unchanged** — still zero-allocation, still
+`deserialize` (Phase B/C) are **unchanged**: still zero-allocation, still
 fixed-size only, and now `@compileError` by name if handed a type containing
 any `Vec`/`Option`/`String`, pointing at the new API instead of falling
 through to a generic "unsupported type" message.
@@ -552,20 +552,20 @@ through to a generic "unsupported type" message.
 ### The allocation story (on-chain buffer-based, matching the repo idiom)
 
 Decode is allocation-free wherever it can be: `[]const u8`/`String` decode as a
-**zero-copy borrowed slice into the input buffer** — the same idiom
-`Account.data()` already uses — proven by a test that checks pointer identity,
+**zero-copy borrowed slice into the input buffer**, the same idiom
+`Account.data()` already uses, proven by a test that checks pointer identity,
 not just value equality. `?T` costs only the 1-byte tag. The one case that
 truly allocates is `Vec<T>` where `T != u8` (Borsh decodes structs
 field-by-field, not by reinterpreting raw bytes, so a fresh `[]T` is needed);
 on-chain, pass the base SDK's existing bump allocator
-(`sol.allocator.allocator`, 32 KB fixed region at `0x300000000`) — see
+(`sol.allocator.allocator`, 32 KB fixed region at `0x300000000`), see
 `examples/memo`. A `Vec<T>` length prefix is bound-checked against a
 comptime-known per-element minimum size **before** any `allocator.alloc` call,
 so a corrupt/malicious oversized length prefix is rejected as `BorshTruncated`
 without ever reaching the allocator. The module doc comment in `borsh.zig`
 documents one honest limit: a decode failure partway through nested
-allocations (e.g. `Vec<Vec<u8>>`) does not individually free earlier elements
-— harmless on-chain (the VM discards its whole heap region when the
+allocations (e.g. `Vec<Vec<u8>>`) does not individually free earlier elements,
+harmless on-chain (the VM discards its whole heap region when the
 instruction ends, success or failure) but something host callers using a
 leak-detecting allocator should wrap in an arena.
 
@@ -574,30 +574,30 @@ leak-detecting allocator should wrap in an arena.
 `idl.zig`'s type mapper grew four cases, mirroring the Codama Anchor-bridge
 node encodings the framework study's §5b predicted (`sizePrefixTypeNode`+u32-LE
 for Vec/bytes/string, `arrayTypeNode`+`prefixedCountNode` for a typed `Vec`,
-`optionTypeNode`+u8-tag for `Option`) — confirmed against the REAL
+`optionTypeNode`+u8-tag for `Option`), confirmed against the REAL
 `@codama/nodes-from-anchor` package, not just the spec doc (see the Codama gate
 below): `[]const T` (`T != u8`) → `{"vec": <T>}`; `[]const u8` → `"bytes"`;
-`borsh.String` → `"string"`; `?T` → `{"option": <T>}`. These compose — a
+`borsh.String` → `"string"`; `?T` → `{"option": <T>}`. These compose: a
 `[]const ?u32` field emits `{"vec":{"option":"u32"}}`, tested explicitly.
 
-### `examples/memo` — the new surface, end to end, on the real dispatch path
+### `examples/memo`: the new surface, end to end, on the real dispatch path
 
 A third example program (alongside `counter`/`vault`), added specifically to
 exercise Phase D on-chain rather than only in host unit tests. `post_memo`
-decodes one instruction-args struct combining all four new shapes —
+decodes one instruction-args struct combining all four new shapes,
 `text: String`, `tags: []const u8`, `scores: []const u32`, `referrer:
-?PublicKey` — via a single `vexor.borsh.deserializeAlloc` call, then folds the
+?PublicKey`, via a single `vexor.borsh.deserializeAlloc` call, then folds the
 result into a small fixed-size account record (account `init`/`realloc`
-constraints are a separate, still-queued Phase-D item — see below — so the raw
+constraints are a separate, still-queued Phase-D item, see below, so the raw
 variable-length payload isn't stored verbatim). It compiles to a real,
 loadable sBPF `.so` via the solana-zig toolchain (`readelf -h ... | grep
 Machine` → `0x107`, `EM_SBF`, same as `counter`/`vault`), proving the whole
-decode path — not just the host `zig build test` suite — targets the actual
+decode path, not just the host `zig build test` suite, targets the actual
 on-chain compiler. (It does not yet have a `zbpf` conformance runner/CU anchor
-like `counter`/`vault` — a cheap follow-on, not required to close the
+like `counter`/`vault`, a cheap follow-on, not required to close the
 variable-length-Borsh gap itself.)
 
-### The Codama gate — the "designed-for, not proven" claim, now proven
+### The Codama gate: the "designed-for, not proven" claim, now proven
 
 Phase C's roadmap named the exact acceptance bar and left it explicitly
 unbuilt: "pipe `idl.json` through `@codama/nodes-from-anchor`
@@ -606,24 +606,24 @@ the generated client." `tools/codama-gate/` (node/npm, deliberately **not**
 wired into `zig build`) builds exactly that, scoped to `examples/memo`'s new
 types, against the real, current upstream packages
 (`@codama/nodes-from-anchor@1.5.2`, `@codama/renderers-js@2.3.0`,
-`codama@1.9.0` — verified against the latest versions on the npm registry
+`codama@1.9.0`, verified against the latest versions on the npm registry
 at time of writing):
 
-1. **Structural** — `rootNodeFromAnchor(examples/memo/idl.json)` produces
+1. **Structural**: `rootNodeFromAnchor(examples/memo/idl.json)` produces
    exactly the node shapes predicted above for every new type token.
-2. **Renders** — `renderVisitor` renders a full Solana Kit (`@solana/kit`) TS
+2. **Renders**: `renderVisitor` renders a full Solana Kit (`@solana/kit`) TS
    client from the converted root node without throwing.
-3. **Decodes real bytes** — the strongest check: `tools/codama_fixture.zig` (a
+3. **Decodes real bytes**, the strongest check: `tools/codama_fixture.zig` (a
    small host tool) writes a real Borsh-encoded byte buffer using THIS SDK's
    own `vexor.borsh.serializeAlloc`; `decode-check.mts` decodes those exact
    bytes with the **Codama-generated** `getPostMemoInstructionDataDecoder()`
    and asserts every field (`text`, `tags`, `scores`, `referrer`) matches.
-   Zig-encoded bytes, decoded by Codama-generated JS, values equal — proven,
+   Zig-encoded bytes, decoded by Codama-generated JS, values equal, proven,
    not designed-for. All three checks passed
    (`codama-gate: ALL CHECKS PASSED`).
 
 Run it: `zig build codama-fixture && cd tools/codama-gate && npm install &&
-npm run gate` — see [`BUILDING.md`](./BUILDING.md) §6 for the full walkthrough.
+npm run gate`, see [`BUILDING.md`](./BUILDING.md) §6 for the full walkthrough.
 
 ### Gates
 
@@ -634,43 +634,43 @@ npm run gate` — see [`BUILDING.md`](./BUILDING.md) §6 for the full walkthroug
 | Dual-oracle conformance (`zig build conformance`) | counter 1776 CU, vault 1793 CU | **unchanged** (Phase D touched neither program) |
 | Codama consumption | designed-for, not proven | **proven** (`tools/codama-gate`, 3/3 checks) |
 
-### Phase D's carried-forward queue — now delivered in Phase E
+### Phase D's carried-forward queue, now delivered in Phase E
 
 The framework-compatibility study's §4 "Phase D (flagship + SPL)" list was
 broader than the variable-length-Borsh P0 Phase D closed. **Phase E shipped the
 rest** (each was its own significant unit of work):
 
-- ✅ **Anchor-parity constraint DSL** — `has_one`, `seeds`+`bump` as an *enforced*
+- ✅ **Anchor-parity constraint DSL**: `has_one`, `seeds`+`bump` as an *enforced*
   constraint (no longer declarative-only), `init`/`init_if_needed`, `zero`,
   `close`, `realloc`, `rent_exempt`, `constraint = <expr>`. Error band 5000+.
-- ✅ **SPL Token + Token-2022(+extensions) bindings** — `token.zig` with
+- ✅ **SPL Token + Token-2022(+extensions) bindings**: `token.zig` with
   `MintView`/`AccountView` and a Token-2022 TLV extension walker. (Discovered +
   encoded correctly: SPL `COption` is a **4-byte** tag in account STATE vs a
-  **1-byte** tag in instruction data — the two paths are separate.)
-- ✅ **Zero-copy accounts** — `zero_copy.zig` `View(T)` byte-offset accessors +
+  **1-byte** tag in instruction data, the two paths are separate.)
+- ✅ **Zero-copy accounts**: `zero_copy.zig` `View(T)` byte-offset accessors +
   `pod_layout.zig`; and `ContextN(N)` lifts the fixed `[64]Account` cap
   (`Context` = `ContextN(64)` alias; `TooManyAccounts` check).
-- ✅ **Data-enum Borsh/IDL support** — Rust-style `union(enum)` data-enums, with
+- ✅ **Data-enum Borsh/IDL support**: Rust-style `union(enum)` data-enums, with
   IDL enum nodes corrected against the real otter-sec/anchor spec.
 - **Still open:** a `run_memo.zig` zbpf conformance runner + checked-in CU anchor
   for the newer examples (matching `counter`/`vault`); Token-2022 extension
   accessors beyond `ImmutableOwner`; and the security audit / reproducible builds.
 
 Two fixes also landed in Phase E's vendored base: `Rent.get()` returned
-uninitialized stack memory off-chain (host tests overflowed) — now returns
+uninitialized stack memory off-chain (host tests overflowed), now returns
 cluster-default rent with a `Rent.test_override` hook for program-test; and the
 vendored `solana_program_sdk` module's own file-scope tests were never being
-collected (Zig only gathers tests from a test binary's root module) — both build
+collected (Zig only gathers tests from a test binary's root module), both build
 entry points now compile a second test binary for it.
 
 ---
 
 ## Testing and conformance
 
-Two independent gates guard the repo — full details in [`TESTING.md`](./TESTING.md), build
+Two independent gates guard the repo, full details in [`TESTING.md`](./TESTING.md), build
 mechanics in [`BUILDING.md`](./BUILDING.md):
 
-- **Host unit tests** — `zig build test` in [`vexor-sdk/`](./vexor-sdk) (vanilla Zig 0.15.2)
+- **Host unit tests**: `zig build test` in [`vexor-sdk/`](./vexor-sdk) (vanilla Zig 0.15.2)
   is the **canonical host-test entry point**: **200/200 passing** (also runnable from the repo
   root). Coverage: the exhaustive
   comptime-safety matrix (each of the six constraints × positive-pass + negative-exact-error,
@@ -680,13 +680,13 @@ mechanics in [`BUILDING.md`](./BUILDING.md):
   wrong-bump/seed rejection + the fixture-reproducibility KATs, stack-safe `fmt` edge values,
   the `entrypoint` error→status mapping driven against a hand-built input region, and the
   Anchor-0.30 IDL emitter (incl. the Phase D `Vec`/`Option`/`String`/`bytes` type-node mapping).
-- **Dual-oracle conformance** — `zig build conformance` in [`conformance/`](./conformance)
+- **Dual-oracle conformance**: `zig build conformance` in [`conformance/`](./conformance)
   runs every example `.so` through `zbpf` (Vexor's VM), asserting result + mutation + an
-  **exact CU anchor** (`counter = 1776`, `vault = 1793`) — plus a NEGATIVE run (unsigned
+  **exact CU anchor** (`counter = 1776`, `vault = 1793`), plus a NEGATIVE run (unsigned
   authority) asserting the native builtin return code `8<<32` through the VM. Any drift
   fails the build. (Vault CU history: 1792 Phase B -> 1793 Phase C return-code model; unchanged
   by Phase D, which touched neither program.)
-- **Codama gate** (Phase D, npm-based) — `tools/codama-gate` pipes `examples/memo/idl.json`
+- **Codama gate** (Phase D, npm-based): `tools/codama-gate` pipes `examples/memo/idl.json`
   through the real `@codama/nodes-from-anchor` → `@codama/renderers-js`, then decodes a
   Zig-encoded Borsh byte buffer with the generated JS codec. See
   [Phase D](#phase-d-variable-length-borsh--the-codama-gate) above.
@@ -704,7 +704,7 @@ mechanics in [`BUILDING.md`](./BUILDING.md):
 The reason this spike matters beyond "Zig can target Solana" is the pairing with a
 **second, independent Zig-native sBPF execution engine**: [`zbpf`](https://github.com/DavidB-77/zbpf),
 a standalone, byte/CU-exact sBPF VM extracted from the Vexor validator's own production
-execution path (no Bank, no AccountsDb, no consensus — load a `.so`, feed it accounts and
+execution path (no Bank, no AccountsDb, no consensus: load a `.so`, feed it accounts and
 instruction data, get back `r0`, logs, consumed compute units, and per-account mutations).
 
 That gives a **dual-oracle conformance** loop that nobody else in the Zig-on-Solana space
@@ -726,7 +726,7 @@ currently offers:
 ```
 
 This is not hypothetical wiring: **`zbpf`'s own initial-milestone gate reuses `hello_zig.so`
-built in this repo** as its known-answer test — asserting `r0 == 0`, the exact log line
+built in this repo** as its known-answer test, asserting `r0 == 0`, the exact log line
 `"Hello world from Zig!"`, and `consumed_cu == 105`, matching Vexor's in-tree
 `vexor-program-test` harness output for identical inputs. The artifact this spike produced
 is already load-bearing for the sibling VM project.
@@ -734,10 +734,10 @@ is already load-bearing for the sibling VM project.
 Why this is a real differentiator and not just novelty: any Zig program built against this
 SDK can be executed through **two independently-implemented sBPF engines** (real Agave, and
 Vexor's Zig VM) and the results diffed byte-for-byte and CU-for-CU. Catching a divergence
-before it reaches mainnet — whether the bug is in the *program*, the *SDK*, or *either VM* —
+before it reaches mainnet, whether the bug is in the *program*, the *SDK*, or *either VM*,
 is a CI-native conformance guarantee that Anchor/Rust-based tooling doesn't offer, because
 there is only one VM implementation in that stack. See [§6 item 4](#6-roadmap-to-a-production-sdk)
-for how this gets wired into CI (not done yet — today it's two artifacts that happen to
+for how this gets wired into CI (not done yet, today it's two artifacts that happen to
 agree, not an automated gate).
 
 ---
@@ -842,12 +842,12 @@ zig-solana-sdk-spike/
 
 ## 6. Roadmap to a production SDK
 
-This spike proves the *floor* — the compiler works. Getting from here to a production-grade
+This spike proves the *floor*: the compiler works. Getting from here to a production-grade
 SDK requires real, currently-unbuilt work. In priority order (mirrors
 [`PHASE-A-FINDINGS.md`](./PHASE-A-FINDINGS.md) §4's "top 5 gaps", itself scoped against a
-Phase B–E "100% production" bar from the broader exploration doc):
+Phase B-E "100% production" bar from the broader exploration doc):
 
-1. **Serialization + comptime safety layer — the Anchor-parity moat.** Borsh/bincode exist
+1. **Serialization + comptime safety layer, the Anchor-parity moat.** Borsh/bincode exist
    as separate `joncinque/*` packages, but there is no unified, comptime-enforced
    account-validation model (automatic signer/owner/discriminator/account-substitution
    checks, the thing that makes Anchor's `#[derive(Accounts)]` valuable). This is the
@@ -863,46 +863,46 @@ Phase B–E "100% production" bar from the broader exploration doc):
    syscalls each time Agave ships an sBPF/feature-gate upgrade (v0→v3 is selectable today
    via `-mcpu`, but staying current is an ongoing cost, not a one-time build).
 
-3. **IDL generation + client parity — make-or-break, Phase C. ✅ BUILT. Vec/Option/String +
-   the Codama gate — Phase D. ✅ BUILT.**
+3. **IDL generation + client parity, make-or-break, Phase C. ✅ BUILT. Vec/Option/String +
+   the Codama gate, Phase D. ✅ BUILT.**
    A comptime IDL emitter ([`vexor-sdk/src/idl.zig`](./vexor-sdk/src/idl.zig)) walks a
    program's manifest and emits an Anchor-0.30-shaped JSON IDL (`zig build idl`), so JS/TS
    (`@solana/web3.js`) clients, wallets, and explorers can call a Zig-built program without
    hand-rolled encoding. Zig's comptime turned out to be exactly the structural advantage
-   expected — the IDL is generated from the program's own type information, cross-validated
+   expected: the IDL is generated from the program's own type information, cross-validated
    against its real dispatch. See [Phase C](#phase-c-comptime-idl-generation). Phase D closed
    the two items this section used to list as deferred: `Vec`/`Option`/`String` types are now
    built (`vexor-sdk/src/borsh.zig`), and the **Codama consumption gate**
    (`rootNodeFromAnchor()` → `renderers-js`, then decoding a real Zig-encoded byte buffer with
-   the generated client) now runs and passes (`tools/codama-gate`) — see
+   the generated client) now runs and passes (`tools/codama-gate`), see
    [Phase D](#phase-d-variable-length-borsh--the-codama-gate). Still not shipped: a generated
    TS/Rust client checked into the repo (the gate renders one into a gitignored scratch dir as
    proof, but nothing is committed), and data-enum Borsh/IDL support.
 
 4. **Test/conformance harness + dual-oracle wiring.** The upstream SDK ships a
    `program-test/` directory that shells out to Rust's `solana-program-test`. The
-   differentiator described in [§3](#3-the-full-zig-stack-dual-oracle-conformance) —
-   running the same program through **both** Vexor's `zbpf` VM and real Agave, then diffing
-   byte- and CU-for-CU — is not wired into this repo or into CI yet; today it's two
+   differentiator described in [§3](#3-the-full-zig-stack-dual-oracle-conformance), running
+   the same program through **both** Vexor's `zbpf` VM and real Agave, then diffing
+   byte- and CU-for-CU, is not wired into this repo or into CI yet; today it's two
    artifacts (`hello_zig.so` here, `zbpf`'s KAT there) that happen to agree by construction,
    not an automated regression gate. LiteSVM/bankrun/`solana-test-validator` integration for
    fast local dev loops is also missing.
 
 5. **Production hardening.** No independent security audit. No `solana-verify`-style
-   reproducible/verifiable build support (table stakes for on-chain trust — anyone deploying
+   reproducible/verifiable build support (table stakes for on-chain trust: anyone deploying
    a program should be able to prove the on-chain bytes match a public source tree). SPL
    Token / Token-2022 (with extensions) typed bindings exist only as a separate, early-stage
    `joncinque/*` repo, not as first-class citizens here. An Anchor-parity constraint DSL
    (`has_one`, enforced `seeds`+`bump`, `init`/`close`/`realloc`) and zero-copy accounts are
-   also still open — see [Phase D's "not done" list](#what-phase-d-does-not-yet-do--carried-forward-phase-d-queue).
-   Compute-unit-determinism guarantees and benchmarks against an equivalent Anchor program —
-   the "this could be cheaper" pitch — are entirely unmeasured.
+   also still open, see [Phase D's "not done" list](#what-phase-d-does-not-yet-do--carried-forward-phase-d-queue).
+   Compute-unit-determinism guarantees and benchmarks against an equivalent Anchor program,
+   the "this could be cheaper" pitch, are entirely unmeasured.
 
 Of the above, item **#3 (IDL generation, then variable-length Borsh + the Codama gate) is now
-built** — see [Phase C](#phase-c-comptime-idl-generation) and
-[Phase D](#phase-d-variable-length-borsh--the-codama-gate); items #1–2 in part landed with
-Phase B (the comptime-safety layer and `std.fmt` fix). The rest — syscall completeness,
-dual-oracle CI wiring, the constraint DSL, SPL bindings, and production hardening (#4–5) — is
+built**, see [Phase C](#phase-c-comptime-idl-generation) and
+[Phase D](#phase-d-variable-length-borsh--the-codama-gate); items #1-2 in part landed with
+Phase B (the comptime-safety layer and `std.fmt` fix). The rest, syscall completeness,
+dual-oracle CI wiring, the constraint DSL, SPL bindings, and production hardening (#4-5), is
 not started in this repo today. This README
 exists to make that boundary explicit, not to imply otherwise.
 
@@ -911,7 +911,7 @@ exists to make that boundary explicit, not to imply otherwise.
 ## 7. Honest positioning
 
 **`solana-program-sdk-zig` already exists and works.** This spike's contribution is not
-"discovering that Zig can target Solana" — `joncinque`'s toolchain already proved that, is
+"discovering that Zig can target Solana": `joncinque`'s toolchain already proved that, is
 actively maintained, and tracks upstream Zig releases responsibly. Framing this project as
 a novel toolchain would be dishonest.
 
@@ -926,17 +926,17 @@ The recommendation coming out of Phase A (detailed in
   version isn't shipped.
 - **Vendor/contribute to the SDK layer**, not replace it. `solana-program-sdk-zig` plus its
   sibling packages (borsh/bincode/SPL/mpl-token-metadata) is small (~13 source files under
-  `src/`, tens of KB) and permissively licensed — a tractable surface to harden and extend.
+  `src/`, tens of KB) and permissively licensed, a tractable surface to harden and extend.
   This is where a comptime-safety layer, syscall completeness, and IDL generation actually
   differentiate a fork from the upstream project.
 - **The unique edge is the VM pairing, not the toolchain.** Vexor's own sBPF VM
   (`zbpf`, [§3](#3-the-full-zig-stack-dual-oracle-conformance)) as a built-in conformance
-  oracle — diffing byte output and compute-unit accounting against real Agave — is
+  oracle, diffing byte output and compute-unit accounting against real Agave, is
   orthogonal to which compiler emits the `.so` and is the thing no purely-toolchain fork can
   offer on its own.
 
 So: **our wedge is production-grade quality, a comptime-enforced safety layer, and the
-full-Zig-stack dual-oracle conformance story — not the existence of a Zig-to-sBPF compiler,
+full-Zig-stack dual-oracle conformance story, not the existence of a Zig-to-sBPF compiler,
 which the community already built.** Anyone evaluating this repo should treat it as
 pre-production and testnet-grade exploratory work, not a shipping alternative to Anchor.
 
@@ -944,16 +944,16 @@ pre-production and testnet-grade exploratory work, not a shipping alternative to
 
 ## 8. Attribution and license
 
-**Toolchain and SDK base** — this spike builds entirely on work by
+**Toolchain and SDK base**: this spike builds entirely on work by
 [`joncinque`](https://github.com/joncinque):
 
-- [`solana-program-sdk-zig`](https://github.com/joncinque/solana-program-sdk-zig) — the Zig
+- [`solana-program-sdk-zig`](https://github.com/joncinque/solana-program-sdk-zig): the Zig
   SDK vendored in [`solana-program-sdk-zig/`](./solana-program-sdk-zig) of this repo, with a
   small number of post-vendor modifications made here (see the Phase E note above for what
   changed and why: an off-chain `Rent.get()` fix and a file-scope test-collection fix).
   Licensed **Apache-2.0** (see [`solana-program-sdk-zig/LICENSE`](./solana-program-sdk-zig/LICENSE),
-  unmodified from upstream — only the source, not the license file, changed).
-- [`solana-zig-bootstrap`](https://github.com/joncinque/solana-zig-bootstrap) — the patched
+  unmodified from upstream; only the source, not the license file, changed).
+- [`solana-zig-bootstrap`](https://github.com/joncinque/solana-zig-bootstrap): the patched
   Zig+LLVM compiler that actually emits sBPF. Not vendored in this repo (downloaded on
   demand by `install-solana-zig.sh` into a gitignored `solana-zig/` directory); see its own
   repository for license terms.
@@ -962,24 +962,24 @@ pre-production and testnet-grade exploratory work, not a shipping alternative to
   throughout this README and `PHASE-A-FINDINGS.md` as the broader ecosystem this SDK layer
   sits in.
 
-**This repo's own content** — the Phase-A `hello/` sample, `PHASE-A-FINDINGS.md`, this
+**This repo's own content**, the Phase-A `hello/` sample, `PHASE-A-FINDINGS.md`, this
 README, **and the Phase-B original SDK code** ([`vexor-sdk/`](./vexor-sdk), the
-`examples/counter` + `examples/vault` programs, and the `conformance/` runners) — is
+`examples/counter` + `examples/vault` programs, and the `conformance/` runners), is
 licensed **Apache-2.0** (see the top-level [`LICENSE`](./LICENSE) and [`NOTICE`](./NOTICE)),
 matching the upstream SDK and the rest of the Vexor ecosystem. Phase B is the first
 original authorship in this repo (the comptime-safety layer, Borsh/PDA/CPI/fmt
 helpers, and the dual-oracle runners are new work; the vendored
 `solana-program-sdk-zig/` carries a small number of post-vendor modifications
-made in this repo — see the Phase E note above — and keeps its own, separate
-upstream `LICENSE` file unchanged — see `solana-program-sdk-zig/LICENSE` and the
+made in this repo, see the Phase E note above, and keeps its own, separate
+upstream `LICENSE` file unchanged; see `solana-program-sdk-zig/LICENSE` and the
 top-level `NOTICE` for that distinction).
 
-**Sibling Vexor-stack projects referenced above** — [`zbpf`](https://github.com/DavidB-77/zbpf)
+**Sibling Vexor-stack projects referenced above**: [`zbpf`](https://github.com/DavidB-77/zbpf)
 is a separate, independently-licensed public repository (Apache-2.0); `vexor-program-test`
 is an in-tree module of the private Vexor validator monorepo, not yet extracted to a
-standalone public repo. Neither is vendored into or governed by this repository — they are
+standalone public repo. Neither is vendored into or governed by this repository; they are
 linked here only to document the "full Zig stack" architecture this spike is one layer of.
 
 ---
 
-Apache-2.0. Part of the Vexor ecosystem — vexornode.xyz.
+Apache-2.0. Part of the Vexor ecosystem, vexornode.xyz.
