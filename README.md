@@ -263,9 +263,9 @@ plus constraint combinations, multi-account schemas, and the zero-branch guarant
 unconstrained accounts. `vexor-sdk`'s host test suite was **58/58 passing** at the end of
 Phase B, **79/79** after Phase C added the IDL/errors layers, **110/110**
 after Phase D added variable-length Borsh (`Vec`/`Option`/`String`) and its IDL
-type nodes, and **182/182** after Phase E added the constraint DSL, SPL/Token-2022
+type nodes, **182/182** after Phase E added the constraint DSL, SPL/Token-2022
 bindings, zero-copy views, `ContextN(N)`, data-enums, and the vendored-SDK tests now
-collected; the full breakdown and the matrix table are in
+collected, and **200/200** after Phase F; the full breakdown and the matrix table are in
 [`TESTING.md`](./TESTING.md).
 
 ### The example programs: `examples/counter/` and `examples/vault/`
