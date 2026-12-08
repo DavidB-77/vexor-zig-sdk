@@ -24,7 +24,8 @@
 //! (`-Dall-syscalls` turns them all on, for a local validator.) The options belong to the
 //! `vexor_sdk` package, so a program passes them as dependency arguments; see docs/SBPF-V3.md.
 //! The default set was measured with `solana -u testnet feature status`, feature-account
-//! lookups and test programs deployed on testnet. `sbpf-verify` checks the same list at build time.
+//! lookups and test programs deployed on testnet. `sbpf-verify`
+//! checks the same list at build time.
 
 const std = @import("std");
 const sol = @import("solana_program_sdk");
@@ -108,17 +109,20 @@ pub const sol_get_last_restart_slot = bind("sol_get_last_restart_slot", fn (out:
 pub const sol_create_program_address = bind("sol_create_program_address", fn (seeds: [*]const Bytes, n: u64, program_id: *const [32]u8, out: *[32]u8) callconv(.c) u64);
 pub const sol_try_find_program_address = bind("sol_try_find_program_address", fn (seeds: [*]const Bytes, n: u64, program_id: *const [32]u8, out: *[32]u8, bump: *u8) callconv(.c) u64);
 
-/// Every syscall name this module binds, for the hash cross-check test and tooling.
-pub const names = [_][:0]const u8{
-    "abort", "sol_panic_", "sol_log_", "sol_log_64_", "sol_log_pubkey", "sol_log_compute_units_",
-    "sol_log_data", "sol_memcpy_", "sol_memmove_", "sol_memset_", "sol_memcmp_",
-    "sol_set_return_data", "sol_get_return_data", "sol_sha256", "sol_keccak256", "sol_sha512",
-    "sol_blake3", "sol_secp256k1_recover", "sol_poseidon", "sol_curve_validate_point",
-    "sol_curve_group_op", "sol_curve_multiscalar_mul", "sol_alt_bn128_group_op",
-    "sol_alt_bn128_compression", "sol_big_mod_exp", "sol_remaining_compute_units",
-    "sol_get_epoch_stake", "sol_get_stack_height", "sol_get_sysvar", "sol_get_clock_sysvar",
-    "sol_get_rent_sysvar", "sol_get_epoch_schedule_sysvar", "sol_get_epoch_rewards_sysvar",
-    "sol_get_last_restart_slot", "sol_create_program_address", "sol_try_find_program_address",
+/// Every syscall name this module binds, derived from the declarations themselves (a binding is a
+/// decl named `abort` or `sol_*`), so a new binding cannot skip the hash cross-check below.
+pub const names = blk: {
+    const decls = @typeInfo(@This()).@"struct".decls;
+    var out: [decls.len][:0]const u8 = undefined;
+    var n = 0;
+    for (decls) |d| {
+        if (std.mem.eql(u8, d.name, "abort") or std.mem.startsWith(u8, d.name, "sol_")) {
+            out[n] = d.name;
+            n += 1;
+        }
+    }
+    const final: [n][:0]const u8 = out[0..n].*;
+    break :blk final;
 };
 
 /// Subset of `names` that is NOT registered on Solana testnet as of 2026-12-07.
@@ -145,17 +149,42 @@ test "the whole generated registry table is reproduced by the comptime murmur3" 
     inline for (table) |e| try std.testing.expectEqual(e.hash, comptime murmur3_32(e.name));
 }
 
-test "names has no duplicates" {
-    for (names, 0..) |a, i| for (names[i + 1 ..]) |b| try std.testing.expect(!std.mem.eql(u8, a, b));
+test "names is derived from the declarations and covers every binding" {
+    // 36 bindings today; the count moves only when a binding is added or removed on purpose.
+    try std.testing.expectEqual(@as(usize, 36), names.len);
+    try std.testing.expect(has("abort") and has("sol_log_") and has("sol_try_find_program_address"));
+    // Non-binding decls must not leak in.
+    try std.testing.expect(!has("murmur3_32") and !has("Bytes") and !has("names") and !has("table"));
 }
 
-test "ungated bindings have a hash entry; gated ones are listed as testnet-inactive" {
-    // The gated decls must not be analysed here (they @compileError when the option is off).
-    inline for (testnet_inactive) |n| {
-        var in_names = false;
-        for (names) |m| {
-            if (std.mem.eql(u8, m, n)) in_names = true;
+test "testnet_inactive lists only bound names" {
+    // The gated decls must not be analysed here (they @compileError when the option is off), so
+    // this checks names, not the declarations.
+    inline for (testnet_inactive) |n| try std.testing.expect(has(n));
+}
+
+test "no two bound syscalls share a murmur3 hash" {
+    @setEvalBranchQuota(100_000);
+    inline for (names, 0..) |a, i| {
+        inline for (names[i + 1 ..]) |b| {
+            try std.testing.expect(comptime murmur3_32(a) != murmur3_32(b));
         }
-        try std.testing.expect(in_names);
     }
+}
+
+test "every testnet_inactive name is in the generated registry table" {
+    inline for (testnet_inactive) |n| {
+        var found = false;
+        for (table) |e| {
+            if (std.mem.eql(u8, e.name, n)) found = true;
+        }
+        try std.testing.expect(found);
+    }
+}
+
+fn has(comptime n: []const u8) bool {
+    inline for (names) |m| {
+        if (comptime std.mem.eql(u8, m, n)) return true;
+    }
+    return false;
 }
