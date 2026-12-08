@@ -1,7 +1,7 @@
 .{
     .name = .escrow,
     .version = "0.1.0",
-    .fingerprint = 0x9c3d7a4e0b6c1a5f,
+    .fingerprint = 0x56bd271b9f34a8d,
     .minimum_zig_version = "0.16.0",
     .dependencies = .{
         .solana_program_sdk = .{
