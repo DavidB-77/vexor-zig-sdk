@@ -21,3 +21,31 @@ jobs:
       # from vexor-sdk/ directly) — see TESTING.md.
       - name: Run host unit tests
         run: zig build test --summary all
+
+  # sBPF v3 build + verify gate. Builds every program as v3 with the solana-zig fork (Zig 0.16),
+  # then loads each one with Anza's solana-sbpf (the loader Agave links) through tools/sbpf-verify.
+  sbpf-v3:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install the solana-zig compiler
+        run: (cd solana-program-sdk-zig && ./install-solana-zig.sh)
+
+      # The checker builds offline from the vendored lockfile; fetch the crates once, online.
+      - name: Install Rust 1.99.1 and fetch checker crates
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal
+          cd vexor-sdk/tools/sbpf-verify
+          cargo fetch --locked
+
+      - name: Verify-gate self test (positive and negative fixtures)
+        run: vexor-sdk/tools/sbpf-verify/selftest.sh
+
+      - name: Build and verify hello and the examples as sBPF v3
+        run: |
+          zig=$PWD/solana-program-sdk-zig/solana-zig/zig
+          for dir in hello examples/counter examples/vault examples/memo examples/escrow; do
+            echo "== $dir"
+            (cd "$dir" && "$zig" build)
+          done

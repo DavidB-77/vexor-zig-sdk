@@ -16,6 +16,15 @@ for full narrative detail.
 
 ## Unreleased
 
+### SDK / build
+- sBPF v3 target (`sbfTarget(.v3)`), static syscalls by murmur3 hash (`syscall.bind`), a v3
+  linker script that rejects mutable globals, and `vexor_sdk.installVerified`, which installs a
+  program only after Anza's loader and verifier accept it. `hello` and the examples build v3 by
+  default; `-Dsbpf=v0` keeps the old output. See `docs/SBPF-V3.md`.
+- Behavior change: `sdk.syscalls.remainingComputeUnits()` is a compile error on-chain unless the
+  `vexor_sdk` dependency is built with `enable-remaining-cu` (the syscall is not active on testnet).
+  `sol_blake3` and `sol_big_mod_exp` bindings are gated the same way.
+
 ## 0.6.0 — Phase F: runtime-arg-seeded PDAs, missing syscall bindings
 ### SDK
 #### Changes

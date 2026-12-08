@@ -139,7 +139,7 @@ a generic `EM_BPF` (247) one.
 | `sol_log_` symbol | `GLOBAL`, `UND` (undefined) | syscall shim — resolved by the VM's syscall table at load time, not linked at build time |
 | `.rel.dyn` | 2 entries, incl. relocation against `sol_log_` (`R_BPF_64_64`-class) | sBPF dynamic relocations present and correctly typed |
 | Sections | `.text` `.rodata` `.dynamic` `.dynsym` `.dynstr` `.rel.dyn` `.comment` `.shstrtab` | matches the SDK's custom `bpf.ld` linker script layout |
-| `e_flags` | `0x0` | sBPF v0/generic (default `-mcpu=baseline`; `v1`/`v2`/`v3` are selectable and were not exercised here) |
+| `e_flags` | `0x0` | sBPF v0/generic (default `-mcpu=baseline`; this is the Phase A snapshot, `hello` and the examples now build as v3 by default, see [`docs/SBPF-V3.md`](./docs/SBPF-V3.md)) |
 
 This is a well-formed, Solana-loadable program object. **It was not deployed anywhere.**
 Phase A stopped at "the compiler produces a correct object," deliberately short of any

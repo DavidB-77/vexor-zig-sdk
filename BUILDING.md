@@ -26,6 +26,14 @@ nice -n 19 ionice -c3 taskset -c 28-31 ./install-solana-zig.sh   # -> ./solana-z
 cd ..
 ```
 
+### sBPF v3 and the verify gate
+
+`hello/` and the `examples/` build as sBPF v3 by default (`-Dsbpf=v0` or `v2` for a local validator)
+and install only after `vexor-sdk/tools/sbpf-verify` loads them with Anza's `solana-sbpf`. The
+checker needs Rust 1.99.1 (pinned by its `rust-toolchain.toml`) and builds with `cargo build --offline`,
+so run `cargo fetch --locked` once in `vexor-sdk/tools/sbpf-verify` on a fresh machine. Details and
+the self test: [`docs/SBPF-V3.md`](./docs/SBPF-V3.md).
+
 ### Why two compilers, and the one place it bites the SDK
 
 `zbpf` (Vexor's standalone VM, used by the conformance runners) targets **vanilla
