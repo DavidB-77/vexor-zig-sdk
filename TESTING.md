@@ -24,12 +24,12 @@ All commands are core-pinned (`nice -n 19 ionice -c3 taskset -c 28-31`); see
 ```bash
 cd vexor-sdk
 nice -n 19 ionice -c3 taskset -c 28-31 zig build test --summary all
-# -> Build Summary: 5/5 steps succeeded; 200/200 tests passed
+# -> Build Summary: 5/5 steps succeeded; 200/206 tests passed
 ```
 
 `vexor-sdk/src/root.zig` uses `std.testing.refAllDecls(@This())`, so a single
 `zig build test` pulls in and runs the tests from **every** module. Current
-count: **200 tests** (182 through Phase E, plus 18 more added in Phase F: the
+count: **206 tests** (182 through Phase E, plus 18 more added in Phase F: the
 runtime-arg-seeded PDA (`Seed.arg`) work and the additional syscall bindings)
 across two test binaries — one for `vexor-sdk` itself, one collecting the
 14 vendored `solana_program_sdk` file-scope tests. The module-by-module

@@ -52,6 +52,9 @@ pub const token = @import("token.zig");
 /// module doc comment for the GITHUB-FIRST-verified signatures and why this
 /// lives here rather than patching the vendored tree.
 pub const syscalls = @import("syscalls.zig");
+/// Raw syscall bindings, sBPF v0-v3 safe (v3 = murmur3-hash static syscalls), with testnet
+/// feature gating. See `sys.zig`.
+pub const sys = @import("sys.zig");
 
 // Convenience re-exports of the most-used base types.
 pub const PublicKey = sol.public_key.PublicKey;

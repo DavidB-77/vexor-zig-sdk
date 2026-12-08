@@ -11,6 +11,14 @@ pub fn build(b: *std.Build) void {
     });
     const sol_mod = sol_dep.module("solana_program_sdk");
 
+    // Syscall feature gates (see src/sys.zig). Off by default: these syscalls are NOT active on
+    // Solana testnet (2026-12-07), and a v3 program that references one will not deploy there.
+    const all_syscalls = b.option(bool, "all-syscalls", "enable every syscall binding (local validator / cluster with all features)") orelse false;
+    const cfg = b.addOptions();
+    cfg.addOption(bool, "enable_blake3", b.option(bool, "enable-blake3", "sol_blake3 (inactive on testnet)") orelse all_syscalls);
+    cfg.addOption(bool, "enable_big_mod_exp", b.option(bool, "enable-big-mod-exp", "sol_big_mod_exp (inactive on testnet)") orelse all_syscalls);
+    cfg.addOption(bool, "enable_remaining_cu", b.option(bool, "enable-remaining-cu", "sol_remaining_compute_units (inactive on testnet)") orelse all_syscalls);
+
     // Export the vexor_sdk module.
     const vexor_mod = b.addModule("vexor_sdk", .{
         .root_source_file = b.path("src/root.zig"),
@@ -18,6 +26,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     vexor_mod.addImport("solana_program_sdk", sol_mod);
+    vexor_mod.addOptions("vexor_sdk_config", cfg);
 
     // Struct reification for the comptime `Accounts(schema)` type differs by
     // compiler: vanilla Zig 0.15.2 (host tests) uses `@Type`, the 0.16
@@ -49,4 +58,65 @@ pub fn build(b: *std.Build) void {
     const sol_tests = b.addTest(.{ .root_module = sol_mod });
     const run_sol_tests = b.addRunArtifact(sol_tests);
     test_step.dependOn(&run_sol_tests.step);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Consumer-side build helpers (use from a program's build.zig via @import("vexor_sdk")).
+// ---------------------------------------------------------------------------------------------
+
+/// Re-exports so a program build.zig needs only `@import("vexor_sdk")` for targets.
+pub const SbpfVersion = solana.SbpfVersion;
+pub const sbfTarget = solana.sbfTarget;
+/// Apply the sBPF linker setup (v0 or v3 static layout chosen from the target), PIC, strip,
+/// 4 KB stack, `entrypoint` entry. Unlike `solana.buildProgram` it adds no module imports, so the
+/// consumer only needs `vexor_sdk` in its build.zig.zon.
+pub const linkProgram = solana.linkSolanaProgram;
+
+const solana = @import("solana_program_sdk");
+
+pub const VerifyOptions = struct {
+    /// "testnet": only syscalls registered on testnet (2026-12-07). "all": every Agave syscall.
+    profile: []const u8 = "testnet",
+    /// Extra syscall names to treat as registered (match any -Denable-* you passed to vexor_sdk).
+    enable: []const []const u8 = &.{},
+    /// Prebuilt checker binary. Default: build tools/sbpf-verify with cargo (offline, toolchain
+    /// pinned by its rust-toolchain.toml). Also settable on the command line: -Dsbpf-verify=<path>.
+    checker: ?[]const u8 = null,
+};
+
+var verify_opt_declared: ?[]const u8 = null;
+var verify_opt_read = false;
+
+/// Install `program` ONLY after it passes the Agave loader + verifier check (`tools/sbpf-verify`,
+/// Anza solana-sbpf 0.27, strict ELF parser + RequisiteVerifier + syscall registry). A program that
+/// fails does not land in zig-out and the build fails. Also registers `zig build verify`.
+pub fn installVerified(b: *std.Build, program: *std.Build.Step.Compile, opts: VerifyOptions) void {
+    if (!verify_opt_read) {
+        verify_opt_read = true;
+        verify_opt_declared = b.option([]const u8, "sbpf-verify", "path to a prebuilt sbpf-verify binary");
+    }
+    const dep = b.dependencyFromBuildZig(@This(), .{});
+    const verify_step = b.step("verify", "Load + verify every program with Agave's sBPF loader");
+
+    var checker: []const u8 = opts.checker orelse verify_opt_declared orelse "";
+    var build_checker: ?*std.Build.Step = null;
+    if (checker.len == 0) {
+        const target_dir = b.pathResolve(&.{ b.build_root.path orelse ".", b.cache_root.path orelse ".zig-cache", "sbpf-verify-target" });
+        const cargo = b.addSystemCommand(&.{ "cargo", "build", "--offline", "--release", "--quiet", "--target-dir", target_dir });
+        cargo.setCwd(dep.path("tools/sbpf-verify"));
+        cargo.has_side_effects = true;
+        build_checker = &cargo.step;
+        checker = b.pathJoin(&.{ target_dir, "release", "sbpf-verify" });
+    }
+    const run = b.addSystemCommand(&.{ checker, "--profile", opts.profile });
+    for (opts.enable) |name| run.addArgs(&.{ "--enable", name });
+    run.addArg("--list");
+    run.addFileArg(program.getEmittedBin());
+    run.has_side_effects = true;
+    if (build_checker) |bc| run.step.dependOn(bc);
+    verify_step.dependOn(&run.step);
+
+    const install = b.addInstallArtifact(program, .{});
+    install.step.dependOn(&run.step);
+    b.getInstallStep().dependOn(&install.step);
 }

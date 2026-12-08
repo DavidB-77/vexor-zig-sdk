@@ -1,0 +1,12 @@
+[package]
+name = "sbpf-verify"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Ground-truth sBPF v3 loader + verifier check (Anza solana-sbpf, the crate Agave links) for vexor-zig-sdk build outputs"
+
+[dependencies]
+# Pinned to the version in agave v4.5.0-rc.1 Cargo.lock.
+solana-sbpf = { version = "=0.27.0", default-features = false, features = ["dev-context-only-utils"] }
+
+[workspace]

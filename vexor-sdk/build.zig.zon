@@ -12,5 +12,10 @@
         "build.zig",
         "build.zig.zon",
         "src",
+        "tools/sbpf-verify/Cargo.toml",
+        "tools/sbpf-verify/Cargo.lock",
+        "tools/sbpf-verify/rust-toolchain.toml",
+        "tools/sbpf-verify/src",
+        "tools/sbpf-verify/gen-hashes.sh",
     },
 }
