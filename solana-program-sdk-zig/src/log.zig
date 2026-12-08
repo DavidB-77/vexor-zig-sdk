@@ -1,10 +1,11 @@
 const std = @import("std");
 const bpf = @import("bpf.zig");
+const syscall = @import("syscall.zig");
 
 pub inline fn log(message: []const u8) void {
     if (bpf.is_bpf_program) {
         const Syscall = struct {
-            extern fn sol_log_(ptr: [*]const u8, len: u64) callconv(.c) void;
+            const sol_log_ = syscall.bind("sol_log_", fn (ptr: [*]const u8, len: u64) callconv(.c) void);
         };
         Syscall.sol_log_(message.ptr, message.len);
     } else {
@@ -29,7 +30,7 @@ pub fn print(comptime format: []const u8, args: anytype) void {
 pub inline fn logComputeUnits() void {
     if (bpf.is_bpf_program) {
         const Syscall = struct {
-            extern fn sol_log_compute_units_() callconv(.c) void;
+            const sol_log_compute_units_ = syscall.bind("sol_log_compute_units_", fn () callconv(.c) void);
         };
         Syscall.sol_log_compute_units_();
     } else {
@@ -40,7 +41,7 @@ pub inline fn logComputeUnits() void {
 pub inline fn logData(data: []const []const u8) void {
     if (bpf.is_bpf_program) {
         const Syscall = struct {
-            extern fn sol_log_data(ptr: [*]const []const u8, len: u64) callconv(.c) void;
+            const sol_log_data = syscall.bind("sol_log_data", fn (ptr: [*]const []const u8, len: u64) callconv(.c) void);
         };
         Syscall.sol_log_data(data.ptr, data.len);
     } else {

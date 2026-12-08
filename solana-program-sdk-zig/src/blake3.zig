@@ -1,4 +1,5 @@
 const bpf = @import("bpf.zig");
+const syscall = @import("syscall.zig");
 const log = @import("log.zig");
 const Hash = @import("hash.zig").Hash;
 
@@ -7,11 +8,11 @@ pub fn hashv(vals: []const []const u8) !Hash {
     var hash: Hash = undefined;
     if (bpf.is_bpf_program) {
         const Syscall = struct {
-            extern fn sol_blake3(
+            const sol_blake3 = syscall.bind("sol_blake3", fn (
                 vals_ptr: [*]const []const u8,
                 vals_len: u64,
                 hash_ptr: *Hash,
-            ) callconv(.c) u64;
+            ) callconv(.c) u64);
         };
         const result = Syscall.sol_blake3(vals.ptr, vals.len, &hash);
         if (result != 0) {

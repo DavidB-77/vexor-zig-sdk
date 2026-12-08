@@ -1,4 +1,5 @@
 const bpf = @import("bpf.zig");
+const syscall = @import("syscall.zig");
 const log = @import("log.zig");
 const PublicKey = @import("public_key.zig").PublicKey;
 
@@ -57,7 +58,7 @@ pub const Rent = struct {
         if (bpf.is_bpf_program) {
             var rent: Rent.Data = undefined;
             const Syscall = struct {
-                extern fn sol_get_rent_sysvar(ptr: *Rent.Data) callconv(.c) u64;
+                const sol_get_rent_sysvar = syscall.bind("sol_get_rent_sysvar", fn (ptr: *Rent.Data) callconv(.c) u64);
             };
             const result = Syscall.sol_get_rent_sysvar(&rent);
             if (result != 0) {
