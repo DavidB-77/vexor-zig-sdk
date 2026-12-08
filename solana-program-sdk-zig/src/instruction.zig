@@ -2,6 +2,7 @@ const std = @import("std");
 const Account = @import("account.zig").Account;
 const PublicKey = @import("public_key.zig").PublicKey;
 const bpf = @import("bpf.zig");
+const syscall = @import("syscall.zig");
 
 pub const Instruction = extern struct {
     program_id: *const PublicKey,
@@ -10,13 +11,13 @@ pub const Instruction = extern struct {
     data: [*]const u8,
     data_len: usize,
 
-    extern fn sol_invoke_signed_c(
+    const sol_invoke_signed_c = syscall.bind("sol_invoke_signed_c", fn (
         instruction: *const Instruction,
         account_infos: ?[*]const Account.Info,
         account_infos_len: usize,
         signer_seeds: ?[*]const []const []const u8,
         signer_seeds_len: usize,
-    ) callconv(.c) u64;
+    ) callconv(.c) u64);
 
     pub fn from(params: struct {
         program_id: *const PublicKey,

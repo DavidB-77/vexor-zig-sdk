@@ -1,0 +1,10 @@
+.{
+    .name = .bad_extern,
+    .version = "0.0.0",
+    .fingerprint = 0x7065420f0cc426d1,
+    .minimum_zig_version = "0.16.0",
+    .dependencies = .{
+        .vexor_sdk = .{ .path = "../../../.." },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "src" },
+}

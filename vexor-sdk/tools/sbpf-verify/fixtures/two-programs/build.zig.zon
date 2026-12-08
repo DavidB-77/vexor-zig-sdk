@@ -1,0 +1,10 @@
+.{
+    .name = .two_programs,
+    .version = "0.0.0",
+    .fingerprint = 0x92ec50e2a4b90fe6,
+    .minimum_zig_version = "0.16.0",
+    .dependencies = .{
+        .vexor_sdk = .{ .path = "../../../.." },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "src" },
+}

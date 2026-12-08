@@ -1,4 +1,5 @@
 const bpf = @import("bpf.zig");
+const syscall = @import("syscall.zig");
 const log = @import("log.zig");
 const PublicKey = @import("public_key.zig").PublicKey;
 
@@ -25,7 +26,7 @@ pub const Clock = extern struct {
         var clock: Clock = undefined;
         if (bpf.is_bpf_program) {
             const Syscall = struct {
-                extern fn sol_get_clock_sysvar(ptr: *Clock) callconv(.c) u64;
+                const sol_get_clock_sysvar = syscall.bind("sol_get_clock_sysvar", fn (ptr: *Clock) callconv(.c) u64);
             };
             const result = Syscall.sol_get_clock_sysvar(&clock);
             if (result != 0) {

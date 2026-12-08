@@ -1,8 +1,12 @@
 const std = @import("std");
 const solana = @import("solana_program_sdk");
+const vexor_sdk = @import("vexor_sdk");
 
 pub fn build(b: *std.Build) !void {
-    const target = b.resolveTargetQuery(solana.sbf_target);
+    // sBPF v3 by default: Solana testnet rejects new v0/v1/v2 deployments (SIMD-0500). Pass
+    // -Dsbpf=v0 (or v2) for a local validator or an older cluster; v0 builds are not verified.
+    const ver = b.option(solana.SbpfVersion, "sbpf", "sBPF version: v0|v2|v3 (default v3)") orelse .v3;
+    const target = b.resolveTargetQuery(solana.sbfTarget(ver));
     const optimize = .ReleaseFast;
 
     const mod = b.addModule("escrow", .{
@@ -24,5 +28,6 @@ pub fn build(b: *std.Build) !void {
     // Apply Solana's linker script / PIE / strip / 4KB stack, and wire the
     // base SDK import that vexor_sdk depends on transitively.
     _ = solana.buildProgram(b, program, target, optimize);
-    b.installArtifact(program);
+    // v3: installed only if Agave's loader + verifier accept it (`zig build verify` runs the same check).
+    if (ver == .v3) vexor_sdk.installVerified(b, program, .{}) else b.installArtifact(program);
 }

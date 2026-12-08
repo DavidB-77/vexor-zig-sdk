@@ -3,6 +3,7 @@ const base58 = @import("base58");
 const builtin = @import("builtin");
 
 const bpf = @import("bpf.zig");
+const syscall = @import("syscall.zig");
 const log = @import("log.zig");
 
 const mem = std.mem;
@@ -89,12 +90,12 @@ pub const PublicKey = extern struct {
 
         if (bpf.is_bpf_program) {
             const Syscall = struct {
-                extern fn sol_create_program_address(
+                const sol_create_program_address = syscall.bind("sol_create_program_address", fn (
                     seeds_ptr: [*]const []const u8,
                     seeds_len: u64,
                     program_id_ptr: *const PublicKey,
                     address_ptr: *PublicKey,
-                ) callconv(.c) u64;
+                ) callconv(.c) u64);
             };
 
             var seeds_array: [seeds.len][]const u8 = undefined;
@@ -141,13 +142,13 @@ pub const PublicKey = extern struct {
 
         if (comptime bpf.is_bpf_program) {
             const Syscall = struct {
-                extern fn sol_try_find_program_address(
+                const sol_try_find_program_address = syscall.bind("sol_try_find_program_address", fn (
                     seeds_ptr: [*]const []const u8,
                     seeds_len: u64,
                     program_id_ptr: *const PublicKey,
                     address_ptr: *PublicKey,
                     bump_seed_ptr: *u8,
-                ) callconv(.c) u64;
+                ) callconv(.c) u64);
             };
 
             var seeds_array: [seeds.len][]const u8 = undefined;

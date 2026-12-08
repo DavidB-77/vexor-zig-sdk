@@ -24,15 +24,18 @@ All commands are core-pinned (`nice -n 19 ionice -c3 taskset -c 28-31`); see
 ```bash
 cd vexor-sdk
 nice -n 19 ionice -c3 taskset -c 28-31 zig build test --summary all
-# -> Build Summary: 5/5 steps succeeded; 200/200 tests passed
+# -> Build Summary: 6/6 steps succeeded; 208/208 tests passed
 ```
 
 `vexor-sdk/src/root.zig` uses `std.testing.refAllDecls(@This())`, so a single
 `zig build test` pulls in and runs the tests from **every** module. Current
-count: **200 tests** (182 through Phase E, plus 18 more added in Phase F: the
-runtime-arg-seeded PDA (`Seed.arg`) work and the additional syscall bindings)
-across two test binaries — one for `vexor-sdk` itself, one collecting the
-14 vendored `solana_program_sdk` file-scope tests. The module-by-module
+count: **208 tests** (182 through Phase E, 18 more in Phase F: the
+runtime-arg-seeded PDA (`Seed.arg`) work and the additional syscall bindings,
+and 8 for the sBPF v3 work: the murmur3 syscall hashes and the binding table)
+across two test binaries — one for `vexor-sdk` itself (192), one collecting the
+16 vendored `solana_program_sdk` file-scope tests. The sBPF v3 build and the
+verify gate are covered by `vexor-sdk/tools/sbpf-verify/selftest.sh` and the
+`sbpf-v3` CI job, not by `zig build test`. The module-by-module
 breakdown below is an earlier (pre-Phase-E) snapshot, not a live total. The
 same suite also runs from the repo root via `zig build test`.
 

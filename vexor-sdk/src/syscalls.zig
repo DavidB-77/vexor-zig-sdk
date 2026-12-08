@@ -49,6 +49,7 @@
 const std = @import("std");
 const bpf = @import("solana_program_sdk").bpf;
 const log = @import("solana_program_sdk").log;
+const sys = @import("sys.zig");
 
 pub const Hash = [32]u8;
 
@@ -60,10 +61,7 @@ pub const Hash = [32]u8;
 /// silently-wrong one.
 pub inline fn remainingComputeUnits() u64 {
     if (bpf.is_bpf_program) {
-        const Syscall = struct {
-            extern fn sol_remaining_compute_units() callconv(.c) u64;
-        };
-        return Syscall.sol_remaining_compute_units();
+        return sys.sol_remaining_compute_units();
     } else {
         return 0;
     }
@@ -75,14 +73,7 @@ pub inline fn remainingComputeUnits() u64 {
 pub fn sha256(vals: []const []const u8) !Hash {
     var hash: Hash = undefined;
     if (bpf.is_bpf_program) {
-        const Syscall = struct {
-            extern fn sol_sha256(
-                vals_ptr: [*]const []const u8,
-                vals_len: u64,
-                hash_ptr: *Hash,
-            ) callconv(.c) u64;
-        };
-        const result = Syscall.sol_sha256(vals.ptr, vals.len, &hash);
+        const result = sys.sol_sha256(vals.ptr, vals.len, &hash);
         if (result != 0) {
             log.print("failed to get sha256 hash: error code {}", .{result});
             return error.Unexpected;
@@ -99,14 +90,7 @@ pub fn sha256(vals: []const []const u8) !Hash {
 pub fn keccak256(vals: []const []const u8) !Hash {
     var hash: Hash = undefined;
     if (bpf.is_bpf_program) {
-        const Syscall = struct {
-            extern fn sol_keccak256(
-                vals_ptr: [*]const []const u8,
-                vals_len: u64,
-                hash_ptr: *Hash,
-            ) callconv(.c) u64;
-        };
-        const result = Syscall.sol_keccak256(vals.ptr, vals.len, &hash);
+        const result = sys.sol_keccak256(vals.ptr, vals.len, &hash);
         if (result != 0) {
             log.print("failed to get keccak256 hash: error code {}", .{result});
             return error.Unexpected;
