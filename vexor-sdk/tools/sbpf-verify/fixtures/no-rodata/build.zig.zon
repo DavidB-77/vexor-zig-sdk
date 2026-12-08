@@ -1,0 +1,10 @@
+.{
+    .name = .no_rodata,
+    .version = "0.0.0",
+    .fingerprint = 0x7fc105f8067d7de9,
+    .minimum_zig_version = "0.16.0",
+    .dependencies = .{
+        .vexor_sdk = .{ .path = "../../../.." },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "src" },
+}

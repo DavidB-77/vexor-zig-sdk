@@ -112,13 +112,19 @@ pub const bpf_target: std.Target.Query = .{
 };
 
 /// sBPF v3 static linker script (SIMD-0189 strict ELF). The loader accepts exactly:
-///   phdr[0] PT_LOAD PF_R  vaddr 0            (rodata, optional)
+///   phdr[0] PT_LOAD PF_R  vaddr 0            (rodata, always present, see below)
 ///   phdr[1] PT_LOAD PF_X  vaddr 0x1_0000_0000 (bytecode)
 /// each p_offset immediately after the previous segment (rodata right after the program
 /// header table), p_filesz == p_memsz, sizes multiples of 8 (hence the ALIGN(8) padding that
 /// ends .rodata), entry inside the text segment.
-/// Extra program headers (dynamic/data) are ignored by the strict parser. No relocations are
-/// processed in v3, so everything must be fully resolved at link time (pic, no GOT use).
+/// A program with no read-only data would leave the rodata segment empty and the linker drops it,
+/// which moves `.text` off the offset the loader expects (`InvalidProgramHeader`); the script pads
+/// an empty `.rodata` to 8 bytes so phdr[0] always exists.
+/// Extra program headers (dynamic/data) are ignored by the strict parser, so nothing placed there is
+/// ever mapped: v3 has no writable data. A mutable global (`.data`/`.bss`) would read and write the
+/// stack region, so the link fails on it (the ASSERT below) instead of producing a program that
+/// loads and misbehaves. Use constants, or keep state in accounts. No relocations are processed in
+/// v3, so everything must be fully resolved at link time (pic, no GOT use).
 pub const v3_linker_script =
     \\PHDRS
     \\{
@@ -130,7 +136,7 @@ pub const v3_linker_script =
     \\SECTIONS
     \\{
     \\. = 0x000000000;
-    \\.rodata : { *(.rodata*) *(.data.rel.ro*) . = ALIGN(8); } :rodata
+    \\.rodata : { *(.rodata*) *(.data.rel.ro*) . = ALIGN(8); . = (. == ADDR(.rodata)) ? . + 8 : .; } :rodata
     \\. = 0x100000000;
     \\.text : { *(.text*) } :text
     \\. = 0x200000000;
@@ -138,8 +144,11 @@ pub const v3_linker_script =
     \\.dynsym : { *(.dynsym) } :data
     \\.dynstr : { *(.dynstr) } :data
     \\.rel.dyn : { *(.rel.dyn) } :data
+    \\.data : { *(.data .data.* .sdata .sdata.*) } :data
+    \\.bss : { *(.bss .bss.* .sbss .sbss.* COMMON) } :data
     \\/DISCARD/ : { *(.eh_frame*) *(.gnu.hash*) *(.hash*) }
     \\}
+    \\ASSERT(SIZEOF(.data) + SIZEOF(.bss) == 0, "sBPF v3 has no writable data: remove mutable globals (.data/.bss)")
 ;
 
 pub fn linkSolanaProgram(b: *std.Build, lib: *std.Build.Step.Compile) void {

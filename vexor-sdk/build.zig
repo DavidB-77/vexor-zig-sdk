@@ -84,19 +84,21 @@ pub const VerifyOptions = struct {
     checker: ?[]const u8 = null,
 };
 
+var verify_opt_builder: ?*std.Build = null;
 var verify_opt_declared: ?[]const u8 = null;
-var verify_opt_read = false;
 
 /// Install `program` ONLY after it passes the Agave loader + verifier check (`tools/sbpf-verify`,
 /// Anza solana-sbpf 0.27, strict ELF parser + RequisiteVerifier + syscall registry). A program that
-/// fails does not land in zig-out and the build fails. Also registers `zig build verify`.
+/// fails does not land in zig-out and the build fails. Any previous copy of the program is removed
+/// before the compile, so a failed build never leaves a stale `.so` behind. Safe to call once per
+/// program, any number of times per build.zig; also registers `zig build verify`.
 pub fn installVerified(b: *std.Build, program: *std.Build.Step.Compile, opts: VerifyOptions) void {
-    if (!verify_opt_read) {
-        verify_opt_read = true;
+    if (verify_opt_builder != b) {
+        verify_opt_builder = b;
         verify_opt_declared = b.option([]const u8, "sbpf-verify", "path to a prebuilt sbpf-verify binary");
     }
     const dep = b.dependencyFromBuildZig(@This(), .{});
-    const verify_step = b.step("verify", "Load + verify every program with Agave's sBPF loader");
+    const verify_step = if (b.top_level_steps.get("verify")) |tls| &tls.step else b.step("verify", "Load + verify every program with Agave's sBPF loader");
 
     var checker: []const u8 = opts.checker orelse verify_opt_declared orelse "";
     var build_checker: ?*std.Build.Step = null;
@@ -108,15 +110,34 @@ pub fn installVerified(b: *std.Build, program: *std.Build.Step.Compile, opts: Ve
         build_checker = &cargo.step;
         checker = b.pathJoin(&.{ target_dir, "release", "sbpf-verify" });
     }
+
+    // `zig build verify`: check only, installs nothing.
+    const check = checkCommand(b, program, opts, checker, build_checker);
+    verify_step.dependOn(&check.step);
+
+    // Default install: remove the old copy first (so a failed compile or check leaves nothing),
+    // then compile, check, install.
+    const installed = b.getInstallPath(.lib, program.out_filename);
+    // Plain `rm`, not the checker: the old file must go even when the checker is missing or
+    // cannot be built.
+    const stale = if (@import("builtin").os.tag == .windows)
+        b.addSystemCommand(&.{ "cmd", "/c", "del", "/f", "/q", installed })
+    else
+        b.addSystemCommand(&.{ "rm", "-f", installed });
+    stale.has_side_effects = true;
+    program.step.dependOn(&stale.step);
+    const gate = checkCommand(b, program, opts, checker, build_checker);
+    const install = b.addInstallArtifact(program, .{});
+    install.step.dependOn(&gate.step);
+    b.getInstallStep().dependOn(&install.step);
+}
+
+fn checkCommand(b: *std.Build, program: *std.Build.Step.Compile, opts: VerifyOptions, checker: []const u8, build_checker: ?*std.Build.Step) *std.Build.Step.Run {
     const run = b.addSystemCommand(&.{ checker, "--profile", opts.profile });
     for (opts.enable) |name| run.addArgs(&.{ "--enable", name });
     run.addArg("--list");
     run.addFileArg(program.getEmittedBin());
     run.has_side_effects = true;
     if (build_checker) |bc| run.step.dependOn(bc);
-    verify_step.dependOn(&run.step);
-
-    const install = b.addInstallArtifact(program, .{});
-    install.step.dependOn(&run.step);
-    b.getInstallStep().dependOn(&install.step);
+    return run;
 }
