@@ -1,4 +1,4 @@
-# zig-solana-sdk-spike
+# vexor-zig-sdk
 
 **Phase-A feasibility spike for a production-grade Zig SDK for writing Solana on-chain
 programs (compiled to sBPF).**
@@ -17,6 +17,8 @@ first-class SPL Token + Token-2022 bindings, zero-copy account views, a comptime
 `ContextN(N)` that lifts the fixed 64-account cap, and Rust-style data-enum Borsh/IDL**, see
 [Phase D](#phase-d-variable-length-borsh--the-codama-gate) below. Four example
 programs (`counter`, `vault`, `memo`, `escrow`) and a live dual-oracle conformance run.
+sBPF v3 support merged in [PR #2](https://github.com/DavidB-77/vexor-zig-sdk/pull/2) and is untagged.
+
 See [Phase B: the vexor-sdk layer](#phase-b-the-vexor-sdk-layer) below.
 Build and test instructions live in [`BUILDING.md`](./BUILDING.md) and [`TESTING.md`](./TESTING.md).
 Security audit and reproducible/verifiable builds remain roadmap, not code, and are called
@@ -51,16 +53,16 @@ attractive as a systems language for this niche (no hidden allocations, first-cl
 comptime metaprogramming, small/no runtime), but as of this spike there is no
 production-grade, first-party way to write a Solana program in Zig.
 
-This repo is **Phase A** of a multi-phase exploration: prove the toolchain works, assess
-its health, and decide the build-vs-vendor question, before investing in a real SDK. It is
+This repo began with **Phase A**, which proved the toolchain and assessed whether
+to build or vendor the SDK. The original SDK layer followed in Phase B. The project is
 part of a broader "full Zig stack" ambition (see [§3](#3-the-full-zig-stack-dual-oracle-conformance)):
 
 | Layer | Repo | Role | Status |
 |---|---|---|---|
-| Validator | Vexor (private, testnet) | Runs a Zig sBPF VM live, votes on Solana testnet | Live, iterating |
+| Validator | [Vexor](https://github.com/DavidB-77/vexor) | Independent Zig Solana validator with a Zig sBPF VM | Offline during the Alpenglow rebuild, currently not voting |
 | **sBPF VM (standalone)** | [`zbpf`](https://github.com/DavidB-77/zbpf) | Byte/CU-exact sBPF VM extracted from Vexor's validator, embeddable stand-alone (no Bank/AccountsDb/consensus) | Public, initial milestone (load+verify+execute one instruction; KAT'd against **this repo's** `hello_zig.so`) |
 | Program-test harness | `vexor-program-test` | In-tree module of the Vexor validator monorepo; drives a `.so` + account snapshots through Vexor's VM and reports `r0`/logs/CU, headless | In-tree, initial milestone, not yet a standalone public repo |
-| **This repo — Zig program SDK** | `zig-solana-sdk-spike` | Write Solana programs in Zig, compiled to sBPF | **Phase A only**: toolchain proven, SDK vendored for evaluation, no original SDK code written yet |
+| **This repo — Zig program SDK** | `vexor-zig-sdk` | Write Solana programs in Zig, compiled to sBPF | Exploratory SDK with an original `vexor-sdk/` layer built on a vendored SDK |
 
 Phase A deliberately does the smallest possible thing: clone the community SDK, compile one
 "hello world" program, and validate the output ELF byte-by-byte. It does **not** deploy
@@ -976,7 +978,7 @@ top-level `NOTICE` for that distinction).
 
 **Sibling Vexor-stack projects referenced above**: [`zbpf`](https://github.com/DavidB-77/zbpf)
 is a separate, independently-licensed public repository (Apache-2.0); `vexor-program-test`
-is an in-tree module of the private Vexor validator monorepo, not yet extracted to a
+is an in-tree module of the Vexor validator monorepo, not yet extracted to a
 standalone public repo. Neither is vendored into or governed by this repository; they are
 linked here only to document the "full Zig stack" architecture this spike is one layer of.
 
